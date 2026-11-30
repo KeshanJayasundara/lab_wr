@@ -8,7 +8,7 @@ import { glass, PageTitle } from "@/components/manager/plant/ui";
 
 const sections = [
   {
-    title: "Gali Operator",
+    title: "Gully Operator",
     desc: "ES / PH parameters & ranges, daily data and monthly report.",
     href: "/dashboard/manager/plant-operator/gali",
     icon: Truck,

@@ -66,7 +66,7 @@ export default function ManagerGali() {
   return (
     <div className="w-full min-w-0 space-y-4 sm:space-y-6">
       <Link href="/dashboard/manager/plant-operator" className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 hover:underline"><ArrowLeft size={14} /> Plant Operator</Link>
-      <PageTitle icon={<Truck size={20} />} title="Gali Operator" sub="ES / PH ranges, daily data and the monthly report." tile="from-emerald-400 to-teal-500 shadow-emerald-500/30" />
+      <PageTitle icon={<Truck size={20} />} title="Gully Operator" sub="ES / PH ranges, daily data and the monthly report." tile="from-emerald-400 to-teal-500 shadow-emerald-500/30" />
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setNotice(null); }} tabs={[
         { id: "parameters", label: "Parameters & Ranges" },
         { id: "daily", label: "Daily Data" }, { id: "report", label: "Monthly Report" },
@@ -75,7 +75,7 @@ export default function ManagerGali() {
 
       {tab === "parameters" && (
         <section className={`${glass} rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4`}>
-          <p className="text-xs text-slate-600">The Gali operator&apos;s Approval / Reject uses the <b>ES</b> and <b>PH</b> ranges below. Other parameters are listed for reference.</p>
+          <p className="text-xs text-slate-600">The Gully operator&apos;s Approval / Reject uses the <b>ES</b> and <b>PH</b> ranges below. Other parameters are listed for reference.</p>
           <form onSubmit={saveParam} className="grid grid-cols-2 lg:grid-cols-[1fr_120px_120px_120px_auto] gap-3 items-end">
             <div className="col-span-2 lg:col-span-1"><label className="block text-xs font-semibold text-slate-700 mb-1.5">Parameter</label>
               <input className={inputClass} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. ES" maxLength={40} /></div>
@@ -141,7 +141,7 @@ export default function ManagerGali() {
 
       {tab === "report" && (
         <section className={`${glass} rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4`}>
-          <p className="text-xs text-slate-600">Select a month and download all Gali checks of that month as a PDF.</p>
+          <p className="text-xs text-slate-600">Select a month and download all Gully checks of that month as a PDF.</p>
           <div className="flex flex-col sm:flex-row gap-3 sm:items-end">
             <div className="sm:w-60"><label className="block text-xs font-semibold text-slate-700 mb-1.5">Month</label>
               <input type="month" className={inputClass} value={month} max={colomboToday().slice(0, 7)} onChange={(e) => setMonth(e.target.value)} /></div>

@@ -325,8 +325,8 @@ export default function GaliPage() {
           <Truck size={20} />
         </div>
         <div className="min-w-0">
-          <h1 className="text-lg sm:text-xl font-semibold text-slate-800 tracking-tight">Gali</h1>
-          <p className="text-xs text-slate-600 leading-snug">Register Gali vehicles and check them daily.</p>
+          <h1 className="text-lg sm:text-xl font-semibold text-slate-800 tracking-tight">Gully</h1>
+          <p className="text-xs text-slate-600 leading-snug">Register Gully vehicles and check them daily.</p>
         </div>
       </div>
 
@@ -341,7 +341,7 @@ export default function GaliPage() {
         {/* ---------------- Register vehicle ---------------- */}
         <section className={`${glass} min-w-0 rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4`}>
           <h2 className="text-base font-semibold text-slate-800 flex items-center gap-2">
-            <PlusCircle size={18} className="text-emerald-600 shrink-0" /> Register Gali Vehicle
+            <PlusCircle size={18} className="text-emerald-600 shrink-0" /> Register Gully Vehicle
           </h2>
           <form onSubmit={registerVehicle} className="space-y-3">
             <div>
@@ -395,7 +395,7 @@ export default function GaliPage() {
         {/* relative z-20: same as the Analytics cards, so the open dropdown is painted above everything below it */}
         <section className={`${glass} relative z-20 min-w-0 rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4`}>
           <h2 className="text-base font-semibold text-slate-800 flex items-center gap-2">
-            <ClipboardCheck size={18} className="text-blue-600 shrink-0" /> Daily Gali Check
+            <ClipboardCheck size={18} className="text-blue-600 shrink-0" /> Daily Gully Check
           </h2>
 
           <div>
@@ -416,7 +416,7 @@ export default function GaliPage() {
             <div className="h-20 rounded-xl bg-white/50 animate-pulse" />
           ) : !hasParams ? (
             <div className="rounded-xl border border-white/70 bg-white/50 px-4 py-3 text-sm text-slate-500">
-              The Manager has not added any Gali parameters yet.
+              The Manager has not added any Gully parameters yet.
             </div>
           ) : (
             <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-3">
@@ -495,7 +495,7 @@ export default function GaliPage() {
       <section className={`${glass} min-w-0 rounded-2xl sm:rounded-3xl p-4 sm:p-6`}>
         <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
           <div className="min-w-0">
-            <h2 className="text-base font-semibold text-slate-800">Recent Gali Checks</h2>
+            <h2 className="text-base font-semibold text-slate-800">Recent Gully Checks</h2>
             <p className="text-xs text-slate-600">Showing this month&apos;s checks only. Newest first.</p>
           </div>
           {!loading && checks.length > 0 && (
