@@ -382,7 +382,8 @@ model InventoryStockItem {
   id         String            @id @default(uuid())
   name       String
   quantity   Float             @default(0)
-  unit       String            // kg, L, mL, pcs ...
+  unit       String            // kg, L, mL, pcs ... ("" = no unit)
+  lowStockLevel Float          @default(0) // Warn when quantity <= this. Set once when the item is first added (0 = no warning)
   categoryId String
   category   InventoryCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   createdAt  DateTime          @default(now())
