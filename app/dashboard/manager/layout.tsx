@@ -19,6 +19,7 @@ import {
   Upload,
   Droplets,
   HardHat,
+  Package,
   X, 
   Menu 
 } from "lucide-react";
@@ -112,6 +113,7 @@ export default function ManagerLayout({
     { name: "Parameter Dosages", href: "/dashboard/manager/parameter-dosages", icon: FlaskConical },
     { name: "Private Samples", href: "/dashboard/manager/private-samples", icon: Droplets },
     { name: "Plant Operator", href: "/dashboard/manager/plant-operator", icon: HardHat },
+    { name: "Inventory Management", href: "/dashboard/manager/inventory", icon: Package },
     { name: "Breakage Monitoring", href: "/dashboard/manager/breakages", icon: ShieldAlert },
   ];
 
