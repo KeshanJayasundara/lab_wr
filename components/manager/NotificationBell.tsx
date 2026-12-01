@@ -1,19 +1,18 @@
-
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { Bell, X, Pencil, ArrowRight, CheckCheck, User, Clock, FlaskConical } from "lucide-react";
+import { Bell, X, Pencil, ArrowRight, CheckCheck, User, Clock, FlaskConical, AlertTriangle, CalendarClock } from "lucide-react";
 import { formatChem, formatUnit } from "@/lib/chemFormat";
+import { daysUntil, expiryText, formatDateOnly } from "@/lib/inventory";
 
 type NotificationData = {
+  // test result edited (manager)
   recordId?: string;
   sampleId?: string;
-  categoryName?: string;
   unitName?: string;
   parameter?: string;
-  unit?: string;
   oldValue?: number;
   newValue?: number;
   oldStatus?: string;
@@ -21,6 +20,16 @@ type NotificationData = {
   editedBy?: string;
   submittedAt?: string;
   editedAt?: string;
+  // chemical expiry (manager + technician)
+  kind?: string;
+  state?: "soon" | "expired";
+  itemName?: string;
+  serialCode?: string;
+  expiryDate?: string;
+  quantity?: number;
+  // shared
+  categoryName?: string;
+  unit?: string;
 };
 
 type Notification = {
@@ -54,7 +63,19 @@ function timeAgo(iso: string) {
   return `${Math.floor(hr / 24)} d ago`;
 }
 
-export default function NotificationBell() {
+const isExpiry = (n: Notification) => n.type === "EXPIRY_SOON" || n.type === "EXPIRY_EXPIRED";
+
+// Small round icon used in the list and the pop-up header
+function TypeIcon({ n, size }: { n: Notification; size: number }) {
+  if (n.type === "EXPIRY_EXPIRED") return <AlertTriangle size={size} />;
+  if (n.type === "EXPIRY_SOON") return <CalendarClock size={size} />;
+  return <Pencil size={size} />;
+}
+const typeColor = (n: Notification) => (n.type === "EXPIRY_EXPIRED" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700");
+
+// audience decides which API the bell reads: /api/manager/notifications or /api/technician/notifications
+export default function NotificationBell({ audience = "manager" }: { audience?: "manager" | "technician" }) {
+  const endpoint = `/api/${audience}/notifications`;
   const [items, setItems] = useState<Notification[]>([]);
   const [unread, setUnread] = useState(0);
   const [listOpen, setListOpen] = useState(false);
@@ -63,7 +84,7 @@ export default function NotificationBell() {
   const load = useCallback(async () => {
     if (document.visibilityState === "hidden") return;
     try {
-      const res = await fetch("/api/manager/notifications", { cache: "no-store", credentials: "same-origin" });
+      const res = await fetch(endpoint, { cache: "no-store", credentials: "same-origin" });
       if (!res.ok) return;
       const json = await res.json();
       if (json.success) {
@@ -73,7 +94,7 @@ export default function NotificationBell() {
     } catch {
       // network blip: try again on the next tick
     }
-  }, []);
+  }, [endpoint]);
 
   useEffect(() => {
     load();
@@ -97,7 +118,7 @@ export default function NotificationBell() {
 
   const markRead = async (body: { id: string } | { all: true }) => {
     try {
-      await fetch("/api/manager/notifications", {
+      await fetch(endpoint, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -125,6 +146,8 @@ export default function NotificationBell() {
 
   const d = selected?.data ?? null;
   const statusChanged = d && d.oldStatus !== d.newStatus;
+  const expiryDays = d?.expiryDate ? daysUntil(d.expiryDate) : null;
+  const expiredNow = expiryDays !== null && expiryDays < 0;
 
   return (
     <>
@@ -176,8 +199,8 @@ export default function NotificationBell() {
                         n.isRead ? "" : "bg-blue-50/50"
                       }`}
                     >
-                      <span className="mt-0.5 p-1.5 rounded-xl bg-amber-100 text-amber-700 shrink-0">
-                        <Pencil size={13} />
+                      <span className={`mt-0.5 p-1.5 rounded-xl shrink-0 ${typeColor(n)}`}>
+                        <TypeIcon n={n} size={13} />
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center justify-between gap-2">
@@ -211,8 +234,8 @@ export default function NotificationBell() {
             >
               <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200/70">
                 <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 min-w-0">
-                  <span className="p-2 rounded-xl bg-amber-100 text-amber-700 shrink-0">
-                    <Pencil size={16} />
+                  <span className={`p-2 rounded-xl shrink-0 ${typeColor(selected)}`}>
+                    <TypeIcon n={selected} size={16} />
                   </span>
                   <span className="truncate">{selected.title}</span>
                 </h3>
@@ -227,13 +250,55 @@ export default function NotificationBell() {
               </div>
 
               <div className="p-5 space-y-4 overflow-y-auto">
-                {d ? (
+                {d && isExpiry(selected) ? (
                   <>
+                    {/* Chemical expiry */}
+                    <p className="text-xs text-slate-600 leading-relaxed">{selected.message}</p>
+
+                    <div className={`rounded-2xl border p-4 ${expiredNow ? "border-red-300/60 bg-red-50/80" : "border-amber-300/60 bg-amber-50/80"}`}>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                        <FlaskConical size={13} /> Chemical
+                      </p>
+                      <p className="mt-1 text-lg font-bold text-slate-900">{formatChem(d.itemName)}</p>
+                      <p className={`mt-1 text-sm font-bold ${expiredNow ? "text-red-700" : "text-amber-800"}`}>
+                        {d.expiryDate ? expiryText(d.expiryDate) : ""}
+                      </p>
+                    </div>
+
+                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3 text-xs">
+                      <div>
+                        <dt className="text-[10px] font-bold uppercase text-slate-500">Serial code</dt>
+                        <dd className="font-semibold text-slate-800">{d.serialCode}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] font-bold uppercase text-slate-500">Expiry date</dt>
+                        <dd className="font-semibold text-slate-800">{d.expiryDate ? formatDateOnly(d.expiryDate) : "-"}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] font-bold uppercase text-slate-500">Category</dt>
+                        <dd className="font-semibold text-slate-800">{d.categoryName}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] font-bold uppercase text-slate-500">Stock in this batch</dt>
+                        <dd className="font-semibold text-slate-800">
+                          {d.quantity} {formatUnit(d.unit)}
+                        </dd>
+                      </div>
+                    </dl>
+
+                    <p className="text-[11px] font-semibold text-slate-600 bg-slate-100/80 rounded-2xl px-3.5 py-2.5 leading-relaxed">
+                      {audience === "manager"
+                        ? "Use the batch with the earliest expiry date first. You can remove this batch from Inventory Management."
+                        : "Please use the batch with the earliest expiry date first, and do not use this batch after its expiry date. The lab manager has been notified too."}
+                    </p>
+                  </>
+                ) : d ? (
+                  <>
+                    {/* Test result edited */}
                     <p className="text-xs text-slate-600 leading-relaxed">
                       <span className="font-bold text-slate-800">{d.editedBy}</span> edited a submitted test result within the 1-hour edit window.
                     </p>
 
-                    {/* Old -> New value */}
                     <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4">
                       <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                         <FlaskConical size={13} /> {formatChem(d.parameter)}
@@ -264,7 +329,6 @@ export default function NotificationBell() {
                       )}
                     </div>
 
-                    {/* Details */}
                     <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3 text-xs">
                       <div>
                         <dt className="text-[10px] font-bold uppercase text-slate-500">Sample ID</dt>
@@ -305,13 +369,15 @@ export default function NotificationBell() {
                 >
                   Close
                 </button>
-                <Link
-                  href="/dashboard/manager/verify"
-                  onClick={() => setSelected(null)}
-                  className="px-5 py-2.5 rounded-full text-xs font-semibold text-white text-center bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 shadow-lg shadow-blue-500/30 transition-all"
-                >
-                  Go to Verification Queue
-                </Link>
+                {audience === "manager" && (
+                  <Link
+                    href={isExpiry(selected) ? "/dashboard/manager/inventory" : "/dashboard/manager/verify"}
+                    onClick={() => setSelected(null)}
+                    className="px-5 py-2.5 rounded-full text-xs font-semibold text-white text-center bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 shadow-lg shadow-blue-500/30 transition-all"
+                  >
+                    {isExpiry(selected) ? "Open Inventory" : "Go to Verification Queue"}
+                  </Link>
+                )}
               </div>
             </div>
           </div>,

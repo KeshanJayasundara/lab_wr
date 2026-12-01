@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyManagerUser } from "@/lib/managerAuth";
+import { syncExpiryNotifications } from "@/lib/expiryAlerts";
 
 const unauthorized = () => NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
 
@@ -10,9 +11,11 @@ export async function GET(request: Request) {
   if (!manager) return unauthorized();
 
   try {
+    await syncExpiryNotifications(); // chemical expiry alerts are created here (no background job needed)
+
     const [items, unreadCount] = await Promise.all([
-      prisma.managerNotification.findMany({ orderBy: { createdAt: "desc" }, take: 50 }),
-      prisma.managerNotification.count({ where: { isRead: false } }),
+      prisma.managerNotification.findMany({ where: { audience: "MANAGER" }, orderBy: { createdAt: "desc" }, take: 50 }),
+      prisma.managerNotification.count({ where: { audience: "MANAGER", isRead: false } }),
     ]);
     return NextResponse.json({ success: true, data: { items, unreadCount } }, { status: 200 });
   } catch {
@@ -28,9 +31,9 @@ export async function PATCH(request: Request) {
   try {
     const body = await request.json();
     if (body?.all === true) {
-      await prisma.managerNotification.updateMany({ where: { isRead: false }, data: { isRead: true } });
+      await prisma.managerNotification.updateMany({ where: { audience: "MANAGER", isRead: false }, data: { isRead: true } });
     } else if (typeof body?.id === "string") {
-      await prisma.managerNotification.updateMany({ where: { id: body.id }, data: { isRead: true } });
+      await prisma.managerNotification.updateMany({ where: { id: body.id, audience: "MANAGER" }, data: { isRead: true } });
     } else {
       return NextResponse.json({ success: false, error: "id or all is required" }, { status: 400 });
     }

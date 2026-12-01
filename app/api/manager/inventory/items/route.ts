@@ -1,14 +1,19 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyManagerUser } from "@/lib/managerAuth";
+import { isChemicalCategory, todayDateOnly } from "@/lib/inventory";
+import { syncExpiryNotifications } from "@/lib/expiryAlerts";
 
 const fail = (error: string, status: number) => NextResponse.json({ success: false, error }, { status });
 
 const clean = (v: unknown) => (typeof v === "string" ? v.trim().replace(/\s+/g, " ") : "");
 
 // Validates the body shared by POST and PUT. Returns the cleaned values or an error message.
-function parseItem(body: Record<string, unknown> | null): { error: string } | { name: string; quantity: number; unit: string; categoryId: string } {
+function parseItem(
+  body: Record<string, unknown> | null
+): { error: string } | { name: string; model: string; quantity: number; unit: string; categoryId: string } {
   const name = clean(body?.name);
+  const model = clean(body?.model); // optional
   const unit = clean(body?.unit);
   const categoryId = typeof body?.categoryId === "string" ? body.categoryId : "";
   const quantity = Number(body?.quantity);
@@ -16,6 +21,7 @@ function parseItem(body: Record<string, unknown> | null): { error: string } | { 
   if (!categoryId) return { error: "Please select a category" };
   if (!name) return { error: "Item name is required" };
   if (name.length > 100) return { error: "Item name must be 100 characters or less" };
+  if (model.length > 100) return { error: "Model must be 100 characters or less" };
   if (body?.quantity === "" || body?.quantity === null || body?.quantity === undefined || !Number.isFinite(quantity)) {
     return { error: "Quantity must be a valid number" };
   }
@@ -24,10 +30,10 @@ function parseItem(body: Record<string, unknown> | null): { error: string } | { 
   // Unit is optional: no unit is stored as an empty string
   if (unit.length > 20) return { error: "Unit must be 20 characters or less" };
 
-  return { name, quantity, unit, categoryId };
+  return { name, model, quantity, unit, categoryId };
 }
 
-// Low stock level: optional, set only when the item is first added (empty = 0 = no warning)
+// Low stock level: optional, empty = 0 = no warning
 function parseLowLevel(raw: unknown): { error: string } | { lowStockLevel: number } {
   if (raw === undefined || raw === null || raw === "") return { lowStockLevel: 0 };
   const n = Number(raw);
@@ -35,6 +41,16 @@ function parseLowLevel(raw: unknown): { error: string } | { lowStockLevel: numbe
   if (n < 0) return { error: "Low stock level cannot be negative" };
   if (n > 1_000_000_000) return { error: "Low stock level is too large" };
   return { lowStockLevel: n };
+}
+
+// Expiry date: optional, "YYYY-MM-DD", must not be in the past. Stored as a date-only value (UTC midnight).
+function parseExpiry(raw: unknown): { error: string } | { expiryDate: Date | null } {
+  if (raw === undefined || raw === null || raw === "") return { expiryDate: null };
+  if (typeof raw !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { error: "Expiry date is not valid" };
+  const date = new Date(`${raw}T00:00:00.000Z`);
+  if (isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== raw) return { error: "Expiry date is not valid" };
+  if (date.getTime() < todayDateOnly()) return { error: "Expiry date is already in the past" };
+  return { expiryDate: date };
 }
 
 async function nameTaken(categoryId: string, name: string, exceptId?: string) {
@@ -45,7 +61,8 @@ async function nameTaken(categoryId: string, name: string, exceptId?: string) {
   return !!found;
 }
 
-// POST: add an item to a category
+// POST: add an item to a category.
+// Chemical category only: an expiry date can be given, which creates the first batch (serial code + QR code).
 export async function POST(request: Request) {
   const manager = await verifyManagerUser(request);
   if (!manager) return fail("Unauthorized", 401);
@@ -56,6 +73,8 @@ export async function POST(request: Request) {
     if ("error" in parsed) return fail(parsed.error, 400);
     const low = parseLowLevel(body?.lowStockLevel);
     if ("error" in low) return fail(low.error, 400);
+    const expiry = parseExpiry(body?.expiryDate);
+    if ("error" in expiry) return fail(expiry.error, 400);
 
     const category = await prisma.inventoryCategory.findUnique({ where: { id: parsed.categoryId }, select: { id: true, name: true } });
     if (!category) return fail("Selected category no longer exists", 404);
@@ -63,15 +82,37 @@ export async function POST(request: Request) {
       return fail(`"${parsed.name}" already exists in ${category.name}. Use "Add stock" on it to increase its quantity.`, 409);
     }
 
-    const created = await prisma.inventoryStockItem.create({ data: { ...parsed, lowStockLevel: low.lowStockLevel } });
-    return NextResponse.json({ success: true, data: created }, { status: 201 });
+    if (expiry.expiryDate) {
+      if (!isChemicalCategory(category.name)) return fail("Expiry dates are only used in the Chemical category", 400);
+      if (parsed.quantity <= 0) return fail("Quantity must be greater than 0 when an expiry date is given", 400);
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const item = await tx.inventoryStockItem.create({ data: { ...parsed, lowStockLevel: low.lowStockLevel } });
+      const batch = expiry.expiryDate
+        ? await tx.inventoryBatch.create({ data: { itemId: item.id, expiryDate: expiry.expiryDate, quantity: parsed.quantity } })
+        : null;
+      return { item, batch };
+    });
+
+    if (result.batch) await syncExpiryNotifications(true); // the batch may already be inside the 7-day window
+
+    return NextResponse.json(
+      {
+        success: true,
+        data: result.item,
+        batch: result.batch ? { id: result.batch.id, serialNo: result.batch.serialNo, expiryDate: result.batch.expiryDate, isNew: true } : null,
+      },
+      { status: 201 }
+    );
   } catch {
     return fail("Failed to add item", 500);
   }
 }
 
-// PUT: edit an item (name, quantity, unit, or move it to another category).
-// The low stock level is NOT editable here: it is fixed when the item is first added.
+// PUT: edit an item (name, model, quantity, unit, move it to another category, or change its low stock level).
+// lowStockLevel is only updated when it is sent in the body.
+// A chemical that already has expiry batches keeps its quantity (it is the sum of its batches) and stays in its category.
 export async function PUT(request: Request) {
   const manager = await verifyManagerUser(request);
   if (!manager) return fail("Unauthorized", 401);
@@ -84,8 +125,23 @@ export async function PUT(request: Request) {
     const parsed = parseItem(body);
     if ("error" in parsed) return fail(parsed.error, 400);
 
-    const existing = await prisma.inventoryStockItem.findUnique({ where: { id }, select: { id: true } });
+    let lowStockLevel: number | undefined;
+    if (body?.lowStockLevel !== undefined) {
+      const low = parseLowLevel(body.lowStockLevel);
+      if ("error" in low) return fail(low.error, 400);
+      lowStockLevel = low.lowStockLevel;
+    }
+
+    const existing = await prisma.inventoryStockItem.findUnique({
+      where: { id },
+      select: { id: true, quantity: true, categoryId: true, _count: { select: { batches: true } } },
+    });
     if (!existing) return fail("Item not found", 404);
+
+    const hasBatches = existing._count.batches > 0;
+    if (hasBatches && parsed.categoryId !== existing.categoryId) {
+      return fail("This chemical has expiry batches, so it cannot be moved to another category.", 400);
+    }
 
     const category = await prisma.inventoryCategory.findUnique({ where: { id: parsed.categoryId }, select: { id: true, name: true } });
     if (!category) return fail("Selected category no longer exists", 404);
@@ -93,15 +149,25 @@ export async function PUT(request: Request) {
       return fail(`"${parsed.name}" already exists in ${category.name}`, 409);
     }
 
-    const updated = await prisma.inventoryStockItem.update({ where: { id }, data: parsed });
+    const updated = await prisma.inventoryStockItem.update({
+      where: { id },
+      data: {
+        ...parsed,
+        quantity: hasBatches ? existing.quantity : parsed.quantity,
+        ...(lowStockLevel !== undefined ? { lowStockLevel } : {}),
+      },
+    });
     return NextResponse.json({ success: true, data: updated }, { status: 200 });
   } catch {
     return fail("Failed to update item", 500);
   }
 }
 
-// PATCH { id, addQuantity }: new stock arrived. The amount is ADDED on top of the current quantity
-// (done in the database as one atomic increment, so two people restocking at once never overwrite each other).
+// PATCH { id, addQuantity, expiryDate? }: new stock arrived. The amount is ADDED on top of the current quantity
+// (one atomic increment in the database, so two people restocking at once never overwrite each other).
+// Chemical category + expiry date:
+//   - same expiry date as an existing batch -> added to that batch (same serial code)
+//   - different expiry date                 -> a NEW batch with its own serial code (isNew = true -> QR code)
 export async function PATCH(request: Request) {
   const manager = await verifyManagerUser(request);
   if (!manager) return fail("Unauthorized", 401);
@@ -118,14 +184,46 @@ export async function PATCH(request: Request) {
     if (amount <= 0) return fail("Quantity to add must be greater than 0", 400);
     if (amount > 1_000_000_000) return fail("Quantity is too large", 400);
 
-    const existing = await prisma.inventoryStockItem.findUnique({ where: { id }, select: { id: true } });
-    if (!existing) return fail("Item not found", 404);
+    const expiry = parseExpiry(body?.expiryDate);
+    if ("error" in expiry) return fail(expiry.error, 400);
 
-    const updated = await prisma.inventoryStockItem.update({
+    const existing = await prisma.inventoryStockItem.findUnique({
       where: { id },
-      data: { quantity: { increment: amount } },
+      select: { id: true, category: { select: { name: true } } },
     });
-    return NextResponse.json({ success: true, data: updated }, { status: 200 });
+    if (!existing) return fail("Item not found", 404);
+    if (expiry.expiryDate && !isChemicalCategory(existing.category.name)) {
+      return fail("Expiry dates are only used in the Chemical category", 400);
+    }
+
+    const expiryDate = expiry.expiryDate;
+    const result = await prisma.$transaction(async (tx) => {
+      const item = await tx.inventoryStockItem.update({ where: { id }, data: { quantity: { increment: amount } } });
+
+      let batch = null;
+      let isNew = false;
+      if (expiryDate) {
+        const sameExpiry = await tx.inventoryBatch.findUnique({ where: { itemId_expiryDate: { itemId: id, expiryDate } } });
+        if (sameExpiry) {
+          batch = await tx.inventoryBatch.update({ where: { id: sameExpiry.id }, data: { quantity: { increment: amount } } });
+        } else {
+          batch = await tx.inventoryBatch.create({ data: { itemId: id, expiryDate, quantity: amount } });
+          isNew = true;
+        }
+      }
+      return { item, batch, isNew };
+    });
+
+    if (result.batch) await syncExpiryNotifications(true);
+
+    return NextResponse.json(
+      {
+        success: true,
+        data: result.item,
+        batch: result.batch ? { id: result.batch.id, serialNo: result.batch.serialNo, expiryDate: result.batch.expiryDate, isNew: result.isNew } : null,
+      },
+      { status: 200 }
+    );
   } catch {
     return fail("Failed to add stock", 500);
   }
@@ -140,6 +238,13 @@ export async function DELETE(request: Request) {
   if (!id) return fail("Item ID is required", 400);
 
   try {
+    // Its batches are deleted with it, so their expiry notifications must go too
+    const batches = await prisma.inventoryBatch.findMany({ where: { itemId: id }, select: { id: true } });
+    if (batches.length > 0) {
+      await prisma.managerNotification.deleteMany({
+        where: { OR: batches.map((b) => ({ dedupeKey: { contains: b.id } })) },
+      });
+    }
     await prisma.inventoryStockItem.delete({ where: { id } });
     return NextResponse.json({ success: true }, { status: 200 });
   } catch {
