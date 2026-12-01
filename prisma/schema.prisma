@@ -355,14 +355,16 @@ model TankReading {
 // ---------------------------------------------------------------
 model ManagerNotification {
   id        String   @id @default(uuid())
-  type      String   // TEST_EDITED
+  type      String   // TEST_EDITED | EXPIRY_SOON | EXPIRY_EXPIRED
+  audience  String   @default("MANAGER") // MANAGER | TECHNICIAN (who sees it in their bell)
+  dedupeKey String?  @unique             // stops the same expiry alert being created twice
   title     String
   message   String   // One-line summary shown in the bell list
   data      Json?    // Full details shown in the pop-up (old/new value, sample, technician ...)
   isRead    Boolean  @default(false)
   createdAt DateTime @default(now())
 
-  @@index([isRead, createdAt])
+  @@index([audience, isRead, createdAt])
 }
 
 // ---------------------------------------------------------------
@@ -382,13 +384,55 @@ model InventoryStockItem {
   id         String            @id @default(uuid())
   name       String
   quantity   Float             @default(0)
+  model      String            @default("") // optional model / brand / model number
   unit       String            // kg, L, mL, pcs ... ("" = no unit)
   lowStockLevel Float          @default(0) // Warn when quantity <= this. Set once when the item is first added (0 = no warning)
   categoryId String
   category   InventoryCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  batches    InventoryBatch[]  // Chemical category only: one batch per expiry date
   createdAt  DateTime          @default(now())
   updatedAt  DateTime          @updatedAt
 
   @@unique([categoryId, name])
   @@index([categoryId])
+}
+
+// ---------------------------------------------------------------
+// Chemical stock arrives in batches. Same chemical + same expiry date = same batch.
+// A different expiry date = a new batch with its own serial number (-> serial code + QR code).
+// Item.quantity is the total stock; each batch holds the part of it that has that expiry date.
+// ---------------------------------------------------------------
+model InventoryBatch {
+  id         String             @id @default(uuid())
+  serialNo   Int                @unique @default(autoincrement()) // shown as CHM-00001
+  itemId     String
+  item       InventoryStockItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  expiryDate DateTime           @db.Date
+  quantity   Float
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+
+  @@unique([itemId, expiryDate])
+  @@index([expiryDate])
+}
+
+// ---------------------------------------------------------------
+// Recent activity: stock that was taken out of the inventory
+// (broken / dismissed items, expired chemical batches).
+// Names are copied here so the history survives even if the item is deleted later.
+// ---------------------------------------------------------------
+model InventoryRemoval {
+  id           String    @id @default(uuid())
+  itemName     String
+  categoryName String
+  quantity     Float
+  unit         String
+  reason       String    // BROKEN | DISMISSED | OTHER | EXPIRED | EXPIRING_SOON
+  note         String    @default("")
+  serialNo     Int?      // batch serial (chemical batches only)
+  expiryDate   DateTime? @db.Date
+  removedBy    String
+  createdAt    DateTime  @default(now())
+
+  @@index([createdAt])
 }
