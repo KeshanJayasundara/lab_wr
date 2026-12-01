@@ -78,13 +78,35 @@ export async function PUT(request: Request) {
       return NextResponse.json({ success: false, error: "Test name is required" }, { status: 400 });
     }
 
-    const updated = await prisma.testParameter.update({
-      where: { id },
-      data: {
-        name: String(name).trim(),
-        unit: unit && String(unit).trim() ? String(unit).trim() : null, // empty = no unit
-      },
+    const newName = String(name).trim();
+
+    // Everything runs in ONE transaction: if any step fails (e.g. the new name already exists
+    // for some tank/unit) nothing is changed, so the data never ends up half-renamed.
+    const updated = await prisma.$transaction(async (tx) => {
+      const old = await tx.testParameter.findUnique({ where: { id } });
+      if (!old) return null;
+
+      const result = await tx.testParameter.update({
+        where: { id },
+        data: {
+          name: newName,
+          unit: unit && String(unit).trim() ? String(unit).trim() : null, // empty = no unit
+        },
+      });
+
+      // The name is also stored as plain text in these tables -> keep them in sync automatically
+      if (old.name !== newName) {
+        const oldMatch = { equals: old.name, mode: "insensitive" as const };
+        await tx.testRecord.updateMany({ where: { parameter: oldMatch }, data: { parameter: newName } });
+        await tx.tankParameterConfig.updateMany({ where: { parameterName: oldMatch }, data: { parameterName: newName } });
+        await tx.parameterChemicalDosage.updateMany({ where: { parameterName: oldMatch }, data: { parameterName: newName } });
+      }
+      return result;
     });
+
+    if (!updated) {
+      return NextResponse.json({ success: false, error: "Test not found" }, { status: 404 });
+    }
 
     return NextResponse.json({ success: true, data: updated }, { status: 200 });
   } catch (error: any) {
