@@ -4,8 +4,9 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { LayoutDashboard, FlaskConical, FileText, AlertTriangle, LogOut, X, Menu, Bell } from "lucide-react";
+import { LayoutDashboard, FlaskConical, FileText, AlertTriangle, LogOut, X, Menu } from "lucide-react";
 import ProfileModal, { TechnicianProfile } from "@/components/technician/ProfileModal";
+import NotificationBell from "@/components/manager/NotificationBell";
 
 export default function TechnicianLayout({
   children,
@@ -181,10 +182,7 @@ export default function TechnicianLayout({
 
           <div className="flex items-center gap-4">
             {/* Notification Bell */}
-            <div className="relative p-2 text-slate-600 hover:text-blue-600 hover:bg-white/60 rounded-full transition-all cursor-pointer hover:scale-110">
-              <Bell size={20} />
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-blue-600 rounded-full ring-2 ring-white/70"></span>
-            </div>
+            <NotificationBell audience="technician" />
 
             {/* Lab Technician Profile Pill */}
             <button
