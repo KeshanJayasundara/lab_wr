@@ -47,7 +47,28 @@ export async function PUT(request: Request) {
     const b = await request.json();
     const r = parse(b);
     if (!r.data || typeof b.id !== "string") return fail(r.error || "Missing id");
-    return ok(await prisma.galiParameter.update({ where: { id: b.id }, data: r.data }));
+    const updated = await prisma.$transaction(async (tx) => {
+      const old = await tx.galiParameter.findUnique({ where: { id: b.id } });
+      if (!old) return null;
+      const result = await tx.galiParameter.update({ where: { id: b.id }, data: r.data });
+      // Old Gali checks keep a snapshot of the parameter name inside the "values" JSON -> rename it there too
+      if (old.name !== r.data.name) {
+        await tx.$executeRaw`
+          UPDATE "GaliCheck"
+          SET "values" = (
+            SELECT COALESCE(jsonb_agg(
+              CASE WHEN lower(trim(e->>'name')) = lower(trim(${old.name}::text))
+                   THEN jsonb_set(e, '{name}', to_jsonb(${r.data.name}::text))
+                   ELSE e END
+            ), '[]'::jsonb)
+            FROM jsonb_array_elements("values") AS e
+          )
+          WHERE "values" IS NOT NULL AND jsonb_typeof("values") = 'array'`;
+      }
+      return result;
+    });
+    if (!updated) return fail("Parameter not found", 404);
+    return ok(updated);
   } catch (e: any) {
     if (e?.code === "P2002") return fail("Another parameter already uses this name", 409);
     console.error(e); return fail("Failed to update parameter", 500);
