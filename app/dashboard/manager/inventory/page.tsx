@@ -21,9 +21,14 @@ import {
   LayoutGrid,
   List as ListIcon,
   AlertTriangle,
+  QrCode,
+  PackageMinus,
+  History,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatChem, formatUnit } from "@/lib/chemFormat";
+import { isChemicalCategory, serialCode, expiryState, expiryText, formatDateOnly, EXPIRY_WARN_DAYS } from "@/lib/inventory";
+import BatchQrModal, { QrBatch } from "@/components/manager/BatchQrModal";
 
 const glass =
   "bg-white/40 backdrop-blur-2xl border border-white/60 shadow-[0_8px_32px_rgba(15,23,42,0.10)] ring-1 ring-inset ring-white/40";
@@ -35,21 +40,46 @@ const glassField =
 const UNIT_OPTIONS = ["kg", "g", "mg", "L", "mL", "pcs", "Tablet", "Box", "Bottle", "Pack", "Set"];
 const OTHER = "Other";
 
-type Item = { id: string; name: string; quantity: number; unit: string; categoryId: string; lowStockLevel: number; updatedAt: string };
+type Batch = { id: string; serialNo: number; expiryDate: string; quantity: number };
+type Item = {
+  id: string;
+  name: string;
+  model: string;
+  quantity: number;
+  unit: string;
+  categoryId: string;
+  lowStockLevel: number;
+  updatedAt: string;
+  batches: Batch[]; // Chemical category only
+};
+type Removal = {
+  id: string;
+  itemName: string;
+  categoryName: string;
+  quantity: number;
+  unit: string;
+  reason: string;
+  note: string;
+  serialNo: number | null;
+  removedBy: string;
+  createdAt: string;
+};
 type Category = { id: string; name: string; items: Item[] };
-type ItemForm = { name: string; categoryId: string; quantity: string; unit: string; customUnit: string; lowStockLevel: string };
+type ItemForm = { name: string; model: string; categoryId: string; quantity: string; unit: string; customUnit: string; lowStockLevel: string; expiryDate: string };
 
-const emptyForm = (categoryId = ""): ItemForm => ({ name: "", categoryId, quantity: "", unit: "", customUnit: "", lowStockLevel: "" });
+const emptyForm = (categoryId = ""): ItemForm => ({ name: "", model: "", categoryId, quantity: "", unit: "", customUnit: "", lowStockLevel: "", expiryDate: "" });
 
 const toForm = (item: Item): ItemForm => {
   const known = item.unit === "" || UNIT_OPTIONS.includes(item.unit);
   return {
     name: item.name,
+    model: item.model ?? "",
     categoryId: item.categoryId,
     quantity: String(item.quantity),
     unit: known ? item.unit : OTHER,
     customUnit: known ? "" : item.unit,
     lowStockLevel: String(item.lowStockLevel ?? 0),
+    expiryDate: "",
   };
 };
 
@@ -66,6 +96,21 @@ const lowMessage = (i: StockInfo) => {
   if (st === "out") return `${formatChem(i.name)} is out of stock!`;
   if (st === "low") return `Low stock warning: ${formatChem(i.name)} is at ${fmtQty(i.quantity)}${unitText(i.unit)} (low level ${fmtQty(i.lowStockLevel)}${unitText(i.unit)}).`;
   return "";
+};
+
+// Why stock was taken out (Recent Activity)
+const REASON_STYLE: Record<string, { label: string; cls: string }> = {
+  BROKEN: { label: "Broken", cls: "text-red-700 bg-red-500/10 border-red-400/30" },
+  DISMISSED: { label: "Dismissed", cls: "text-orange-700 bg-orange-500/10 border-orange-400/30" },
+  OTHER: { label: "Other", cls: "text-slate-700 bg-slate-500/10 border-slate-400/30" },
+  EXPIRED: { label: "Expired", cls: "text-purple-700 bg-purple-500/10 border-purple-400/30" },
+  EXPIRING_SOON: { label: "Expiring soon", cls: "text-amber-800 bg-amber-400/20 border-amber-400/40" },
+};
+
+// Today as "YYYY-MM-DD" in the browser's time zone (earliest date the date picker allows)
+const todayInput = () => {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 };
 
 const finalUnit = (f: ItemForm) => (f.unit === OTHER ? f.customUnit.trim() : f.unit);
@@ -160,12 +205,19 @@ function ItemFields({
   setForm,
   categories,
   mode,
+  chemical,
+  lockQuantity = false,
 }: {
   form: ItemForm;
   setForm: (f: ItemForm) => void;
   categories: Category[];
   mode: "add" | "edit";
+  chemical: boolean; // the selected category is the Chemical category (expiry dates apply)
+  lockQuantity?: boolean; // chemical with expiry batches: quantity only changes through batches
 }) {
+  // Edit pop-up: the low stock level stays read-only until the manager presses "Change"
+  const [changeLow, setChangeLow] = useState(false);
+
   return (
     <div className="space-y-4">
       <div>
@@ -190,6 +242,20 @@ function ItemFields({
         />
       </div>
 
+      <div>
+        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+          Model <span className="font-medium text-slate-400">(optional)</span>
+        </label>
+        <input
+          type="text"
+          value={form.model}
+          maxLength={100}
+          onChange={(e) => setForm({ ...form, model: e.target.value })}
+          placeholder="e.g. Model number or brand"
+          className={glassField}
+        />
+      </div>
+
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label className="block text-xs font-bold text-slate-700 mb-1.5">Quantity *</label>
@@ -198,9 +264,10 @@ function ItemFields({
             min="0"
             step="any"
             value={form.quantity}
+            disabled={lockQuantity}
             onChange={(e) => setForm({ ...form, quantity: e.target.value })}
             placeholder="0"
-            className={glassField}
+            className={`${glassField} ${lockQuantity ? "opacity-60 cursor-not-allowed" : ""}`}
           />
         </div>
         <div>
@@ -221,6 +288,12 @@ function ItemFields({
         </div>
       </div>
 
+      {lockQuantity && (
+        <p className="text-[11px] text-slate-500 leading-relaxed -mt-2">
+          This chemical is stored in expiry batches, so its quantity changes only with <b>Add stock</b> or when an expired batch is removed.
+        </p>
+      )}
+
       {form.unit === OTHER && (
         <div>
           <label className="block text-xs font-bold text-slate-700 mb-1.5">Custom unit</label>
@@ -232,6 +305,24 @@ function ItemFields({
             placeholder="e.g. Cylinder"
             className={glassField}
           />
+        </div>
+      )}
+
+      {mode === "add" && chemical && (
+        <div>
+          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+            Expiry date <span className="font-medium text-slate-400">(optional)</span>
+          </label>
+          <input
+            type="date"
+            min={todayInput()}
+            value={form.expiryDate}
+            onChange={(e) => setForm({ ...form, expiryDate: e.target.value })}
+            className={glassField}
+          />
+          <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
+            Chemicals are stored in batches. Each expiry date gets its own serial code and QR code.
+          </p>
         </div>
       )}
 
@@ -250,14 +341,35 @@ function ItemFields({
             className={glassField}
           />
           <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
-            You get a warning when the stock falls to this level or below. It can only be set now, when the item is first added.
+            You get a warning when the stock falls to this level or below. You can change it later from Edit.
           </p>
         </div>
+      ) : changeLow ? (
+        <div>
+          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+            Low stock level <span className="font-medium text-slate-400">(0 = no warning)</span>
+          </label>
+          <input
+            type="number"
+            min="0"
+            step="any"
+            autoFocus
+            value={form.lowStockLevel}
+            onChange={(e) => setForm({ ...form, lowStockLevel: e.target.value })}
+            placeholder="e.g. 10"
+            className={glassField}
+          />
+          <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">The warning shows when the stock is at or below this level.</p>
+        </div>
       ) : (
-        <div className="rounded-2xl bg-amber-50/80 border border-amber-200/70 px-3.5 py-2.5 text-xs text-slate-600">
-          <span className="font-bold text-slate-800">Low stock level: </span>
-          {Number(form.lowStockLevel) > 0 ? `${fmtQty(Number(form.lowStockLevel))}${unitText(finalUnit(form))}` : "Not set"}
-          <span className="text-slate-400"> (fixed when the item was added)</span>
+        <div className="flex items-center justify-between gap-3 rounded-2xl bg-amber-50/80 border border-amber-200/70 px-3.5 py-2.5 text-xs text-slate-600">
+          <span>
+            <span className="font-bold text-slate-800">Low stock level: </span>
+            {Number(form.lowStockLevel) > 0 ? `${fmtQty(Number(form.lowStockLevel))}${unitText(finalUnit(form))}` : "Not set"}
+          </span>
+          <button type="button" onClick={() => setChangeLow(true)} className="font-semibold text-blue-600 hover:text-blue-800 cursor-pointer shrink-0">
+            Change
+          </button>
         </div>
       )}
     </div>
@@ -280,12 +392,18 @@ export default function InventoryManagementPage() {
   const [savingItem, setSavingItem] = useState(false);
 
   // Pop-ups
-  const [editItem, setEditItem] = useState<{ id: string; form: ItemForm } | null>(null);
+  const [editItem, setEditItem] = useState<{ id: string; form: ItemForm; hasBatches: boolean } | null>(null);
   const [renameCat, setRenameCat] = useState<{ id: string; name: string } | null>(null);
-  const [confirmDel, setConfirmDel] = useState<{ kind: "item" | "category"; id: string; label: string } | null>(null);
+  const [confirmDel, setConfirmDel] = useState<{ kind: "item" | "category" | "batch"; id: string; label: string; detail?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   // "Add stock" pop-up: new stock is ADDED to the current quantity (fromAdd = opened because the item already exists)
-  const [restock, setRestock] = useState<{ item: Item; amount: string; fromAdd: boolean } | null>(null);
+  const [restock, setRestock] = useState<{ item: Item; amount: string; expiryDate: string; fromAdd: boolean } | null>(null);
+
+  // Remove stock (non-chemical: broken / dismissed ...), QR code pop-up, Recent Activity, open batch lists
+  const [removeStock, setRemoveStock] = useState<{ item: Item; quantity: string; reason: string; note: string } | null>(null);
+  const [qr, setQr] = useState<QrBatch | null>(null);
+  const [removals, setRemovals] = useState<Removal[]>([]);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   // Collapsed categories (everything is open by default) + the Add Item form (for the per-category shortcut)
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -296,7 +414,7 @@ export default function InventoryManagementPage() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3500);
+    const t = setTimeout(() => setToast(null), 5000);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -306,6 +424,7 @@ export default function InventoryManagementPage() {
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.error || "Failed to load inventory");
       setCategories(json.data);
+      setRemovals(json.removals ?? []);
       setLoadError("");
     } catch (e) {
       setLoadError(errMsg(e, "Failed to load inventory"));
@@ -329,6 +448,11 @@ export default function InventoryManagementPage() {
     if (!res.ok || !json.success) throw new Error(json.error || "Something went wrong");
     return json;
   };
+
+  const isChemicalId = (categoryId: string) => isChemicalCategory(categories.find((c) => c.id === categoryId)?.name ?? "");
+
+  const openQr = (b: { id: string; serialNo: number; expiryDate: string }, chemicalName: string) =>
+    setQr({ id: b.id, serialCode: serialCode(b.serialNo), chemical: chemicalName, expiryText: formatDateOnly(b.expiryDate) });
 
   const addCategory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -364,7 +488,7 @@ export default function InventoryManagementPage() {
     const typed = itemForm.name.trim().replace(/\s+/g, " ").toLowerCase();
     const existing = categories.find((c) => c.id === itemForm.categoryId)?.items.find((i) => i.name.toLowerCase() === typed);
     if (existing) {
-      setRestock({ item: existing, amount: itemForm.quantity, fromAdd: true });
+      setRestock({ item: existing, amount: itemForm.quantity, expiryDate: isChemicalId(itemForm.categoryId) ? itemForm.expiryDate : "", fromAdd: true });
       return;
     }
 
@@ -372,14 +496,22 @@ export default function InventoryManagementPage() {
     try {
       const json = await call("/api/manager/inventory/items", "POST", {
         name: itemForm.name,
+        model: itemForm.model,
         categoryId: itemForm.categoryId,
         quantity: itemForm.quantity,
         unit: finalUnit(itemForm),
         lowStockLevel: itemForm.lowStockLevel,
+        expiryDate: isChemicalId(itemForm.categoryId) ? itemForm.expiryDate : "",
       });
       setItemForm(emptyForm(itemForm.categoryId)); // keep the category selected for quick multiple entries
       const warn = lowMessage(json.data as Item);
-      setToast(warn ? { message: `Item added. ${warn}`, type: "warning" } : { message: "Item added successfully", type: "success" });
+      const batchText = json.batch ? ` Batch ${serialCode(json.batch.serialNo)} created (QR code ready).` : "";
+      setToast(
+        warn
+          ? { message: `Item added.${batchText} ${warn}`, type: "warning" }
+          : { message: `Item added successfully.${batchText}`, type: "success" }
+      );
+      if (json.batch) openQr(json.batch, itemForm.name.trim());
       await load();
     } catch (err) {
       setToast({ message: errMsg(err, "Something went wrong"), type: "error" });
@@ -398,9 +530,11 @@ export default function InventoryManagementPage() {
       const json = await call("/api/manager/inventory/items", "PUT", {
         id: editItem.id,
         name: editItem.form.name,
+        model: editItem.form.model,
         categoryId: editItem.form.categoryId,
         quantity: editItem.form.quantity,
         unit: finalUnit(editItem.form),
+        lowStockLevel: editItem.form.lowStockLevel,
       });
       setEditItem(null);
       const warn = lowMessage(json.data as Item);
@@ -422,13 +556,56 @@ export default function InventoryManagementPage() {
 
     setBusy(true);
     try {
-      const json = await call("/api/manager/inventory/items", "PATCH", { id: restock.item.id, addQuantity: restock.amount });
+      const chemicalItem = isChemicalId(restock.item.categoryId);
+      const json = await call("/api/manager/inventory/items", "PATCH", {
+        id: restock.item.id,
+        addQuantity: restock.amount,
+        expiryDate: chemicalItem ? restock.expiryDate : "",
+      });
       const updated = json.data as Item;
       if (restock.fromAdd) setItemForm(emptyForm(restock.item.categoryId));
       setRestock(null);
       const warn = lowMessage(updated);
+      const batchText = json.batch
+        ? json.batch.isNew
+          ? ` New batch ${serialCode(json.batch.serialNo)} created (QR code ready).`
+          : ` Added to existing batch ${serialCode(json.batch.serialNo)} (same expiry date).`
+        : "";
       setToast({
-        message: `Added ${fmtQty(amount)}${unitText(updated.unit)}. New stock: ${fmtQty(updated.quantity)}${unitText(updated.unit)}.${warn ? " " + warn : ""}`,
+        message: `Added ${fmtQty(amount)}${unitText(updated.unit)}. New stock: ${fmtQty(updated.quantity)}${unitText(updated.unit)}.${batchText}${warn ? " " + warn : ""}`,
+        type: warn ? "warning" : "success",
+      });
+      if (json.batch?.isNew) openQr(json.batch, restock.item.name);
+      await load();
+    } catch (err) {
+      setToast({ message: errMsg(err, "Something went wrong"), type: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Non-chemical items: take stock out (broken / dismissed ...). The reason is saved in Recent Activity.
+  const saveRemoveStock = async () => {
+    if (!removeStock) return;
+    const qty = Number(removeStock.quantity);
+    if (removeStock.quantity === "" || !Number.isFinite(qty) || qty <= 0) return setToast({ message: "Enter a quantity greater than 0", type: "error" });
+    if (qty > removeStock.item.quantity) return setToast({ message: `Only ${fmtQty(removeStock.item.quantity)}${unitText(removeStock.item.unit)} in stock`, type: "error" });
+    if (!removeStock.reason) return setToast({ message: "Please select a reason", type: "error" });
+    if (removeStock.reason === "OTHER" && !removeStock.note.trim()) return setToast({ message: "Please add a short note for the reason", type: "error" });
+
+    setBusy(true);
+    try {
+      await call("/api/manager/inventory/removals", "POST", {
+        itemId: removeStock.item.id,
+        quantity: removeStock.quantity,
+        reason: removeStock.reason,
+        note: removeStock.note,
+      });
+      const left = { ...removeStock.item, quantity: removeStock.item.quantity - qty };
+      setRemoveStock(null);
+      const warn = lowMessage(left);
+      setToast({
+        message: `Removed ${fmtQty(qty)}${unitText(left.unit)} of ${formatChem(left.name)}. It is saved in Recent Activity.${warn ? " " + warn : ""}`,
         type: warn ? "warning" : "success",
       });
       await load();
@@ -458,9 +635,9 @@ export default function InventoryManagementPage() {
     if (!confirmDel) return;
     setBusy(true);
     try {
-      const path = confirmDel.kind === "item" ? "items" : "categories";
+      const path = confirmDel.kind === "item" ? "items" : confirmDel.kind === "batch" ? "batches" : "categories";
       await call(`/api/manager/inventory/${path}?id=${encodeURIComponent(confirmDel.id)}`, "DELETE");
-      setToast({ message: `${confirmDel.kind === "item" ? "Item" : "Category"} deleted`, type: "success" });
+      setToast({ message: confirmDel.kind === "batch" ? "Batch removed from the inventory. It is saved in Recent Activity." : `${confirmDel.kind === "item" ? "Item" : "Category"} deleted`, type: "success" });
       setConfirmDel(null);
       await load();
     } catch (err) {
@@ -495,6 +672,77 @@ export default function InventoryManagementPage() {
   );
 
   const totalItems = categories.reduce((sum, c) => sum + c.items.length, 0);
+  // Chemical batches that are expired or expire within EXPIRY_WARN_DAYS days (earliest first)
+  const expiryAlerts = categories
+    .flatMap((c) =>
+      c.items.flatMap((i) =>
+        i.batches.filter((b) => b.quantity > 0 && expiryState(b.expiryDate) !== "ok").map((b) => ({ item: i, batch: b, categoryName: c.name }))
+      )
+    )
+    .sort((a, b) => a.batch.expiryDate.localeCompare(b.batch.expiryDate));
+
+  const askRemoveBatch = (item: Item, b: Batch) =>
+    setConfirmDel({
+      kind: "batch",
+      id: b.id,
+      label: `${item.name} (${serialCode(b.serialNo)})`,
+      detail: `${fmtQty(b.quantity)}${unitText(item.unit)} (expiry ${formatDateOnly(b.expiryDate)}) will be taken out of the stock. The other batches are not touched.`,
+    });
+
+  // The batches of a chemical, earliest expiry first
+  const renderBatches = (item: Item) => {
+    const firstValid = item.batches.find((b) => expiryState(b.expiryDate) !== "expired");
+    return (
+      <div className="px-4 pb-3">
+        <div className="rounded-2xl bg-white/60 border border-white/80 overflow-hidden">
+          <p className="px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-white/50">Batches · earliest expiry is used first</p>
+          <ul className="divide-y divide-white/80">
+            {item.batches.map((b) => {
+              const st = expiryState(b.expiryDate);
+              return (
+                <li key={b.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-800 flex flex-wrap items-center gap-2">
+                      {serialCode(b.serialNo)}
+                      {firstValid?.id === b.id && (
+                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-500/10 border border-emerald-400/30 px-2 py-0.5 rounded-full">Use first</span>
+                      )}
+                    </p>
+                    <p className={`text-[11px] font-medium mt-0.5 ${st === "expired" ? "text-red-600" : st === "soon" ? "text-amber-700" : "text-slate-500"}`}>
+                      Expiry {formatDateOnly(b.expiryDate)} · {expiryText(b.expiryDate)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-bold tabular-nums whitespace-nowrap px-2.5 py-1 rounded-xl bg-white/80 border border-white text-slate-900">
+                      {fmtQty(b.quantity)}
+                      {item.unit && <span className="text-slate-500 font-semibold"> {formatUnit(item.unit)}</span>}
+                    </span>
+                    <button
+                      onClick={() => openQr(b, item.name)}
+                      className="p-1.5 rounded-lg text-indigo-600 hover:bg-indigo-500/10 transition-all cursor-pointer"
+                      title="QR code"
+                    >
+                      <QrCode size={15} />
+                    </button>
+                    {st !== "ok" && (
+                      <button
+                        onClick={() => askRemoveBatch(item, b)}
+                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-red-700 bg-red-500/10 hover:bg-red-500/20 transition-all cursor-pointer"
+                        title="Remove this batch from the stock"
+                      >
+                        <Trash2 size={13} /> Remove
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </div>
+    );
+  };
+
   const lowItems = categories.flatMap((c) => c.items.filter((i) => stockState(i) !== "ok").map((i) => ({ ...i, categoryName: c.name })));
 
   return (
@@ -520,8 +768,51 @@ export default function InventoryManagementPage() {
               <AlertTriangle size={13} /> {lowItems.length} low stock
             </span>
           )}
+          {expiryAlerts.length > 0 && (
+            <span className="text-xs font-bold text-red-700 bg-red-400/20 border border-red-400/40 px-4 py-2 rounded-full flex items-center gap-1.5">
+              <AlertTriangle size={13} /> {expiryAlerts.length} expiry {expiryAlerts.length === 1 ? "alert" : "alerts"}
+            </span>
+          )}
         </div>
       </div>
+
+      {/* Chemical expiry alert */}
+      {expiryAlerts.length > 0 && (
+        <div className="rounded-3xl bg-red-100/60 backdrop-blur-2xl border border-red-300/60 shadow-[0_8px_32px_rgba(185,28,28,0.12)] p-5">
+          <h3 className="font-bold text-sm text-red-900 flex items-center gap-2">
+            <AlertTriangle size={18} /> Expiry alert: {expiryAlerts.length} chemical {expiryAlerts.length === 1 ? "batch is" : "batches are"} expired or expire within {EXPIRY_WARN_DAYS} days
+          </h3>
+          <ul className="mt-3 grid grid-cols-1 xl:grid-cols-2 gap-2">
+            {expiryAlerts.map(({ item, batch, categoryName }) => {
+              const st = expiryState(batch.expiryDate);
+              return (
+                <li key={batch.id} className="flex items-center justify-between gap-3 bg-white/70 border border-white rounded-2xl px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-slate-800 truncate">
+                      {formatChem(item.name)} <span className="text-[11px] font-medium text-slate-500">· {serialCode(batch.serialNo)} · {categoryName}</span>
+                    </p>
+                    <p className={`text-[11px] font-semibold ${st === "expired" ? "text-red-600" : "text-amber-700"}`}>
+                      {expiryText(batch.expiryDate)} ({formatDateOnly(batch.expiryDate)})
+                      <span className="font-medium text-slate-500"> · {fmtQty(batch.quantity)}{unitText(item.unit)} in this batch</span>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button onClick={() => openQr(batch, item.name)} className="p-1.5 rounded-lg text-indigo-600 hover:bg-indigo-500/10 cursor-pointer" title="QR code">
+                      <QrCode size={15} />
+                    </button>
+                    <button
+                      onClick={() => askRemoveBatch(item, batch)}
+                      className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-[11px] font-semibold text-white bg-red-600 hover:bg-red-700 shadow cursor-pointer"
+                    >
+                      <Trash2 size={13} /> Remove
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       {/* Low stock warning */}
       {lowItems.length > 0 && (
@@ -542,7 +833,7 @@ export default function InventoryManagementPage() {
                   </p>
                 </div>
                 <button
-                  onClick={() => setRestock({ item: i, amount: "", fromAdd: false })}
+                  onClick={() => setRestock({ item: i, amount: "", expiryDate: "", fromAdd: false })}
                   className="shrink-0 flex items-center gap-1 px-3 py-1.5 rounded-xl text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 shadow cursor-pointer"
                 >
                   <Plus size={13} /> Add stock
@@ -562,6 +853,9 @@ export default function InventoryManagementPage() {
             Add Category
           </h3>
           <p className="text-xs text-slate-600">e.g. Chemicals, Glassware, Equipment, Safety Items</p>
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            Items in a category with &quot;Chemical&quot; in its name also get an expiry date, batches, serial codes and QR codes.
+          </p>
           <div className="flex gap-3">
             <input
               type="text"
@@ -593,7 +887,7 @@ export default function InventoryManagementPage() {
             </p>
           ) : (
             <>
-              <ItemFields mode="add" form={itemForm} setForm={setItemForm} categories={categories} />
+              <ItemFields mode="add" form={itemForm} setForm={setItemForm} categories={categories} chemical={isChemicalId(itemForm.categoryId)} />
               <Button
                 type="submit"
                 disabled={savingItem}
@@ -730,7 +1024,8 @@ export default function InventoryManagementPage() {
                       <>
                         <ul className="divide-y divide-white/70 border-t border-white/70">
                           {cat.items.map((item) => (
-                            <li key={item.id} className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-white/60 transition-colors">
+                            <li key={item.id} className="hover:bg-white/60 transition-colors">
+                            <div className="flex items-center justify-between gap-3 px-4 py-3">
                               <div className="min-w-0">
                                 <p className="text-sm font-semibold text-slate-800 break-words flex flex-wrap items-center gap-2">
                                   {formatChem(item.name)}
@@ -742,11 +1037,29 @@ export default function InventoryManagementPage() {
                                       <AlertTriangle size={10} /> Low stock
                                     </span>
                                   )}
+                                  {item.batches.some((b) => b.quantity > 0 && expiryState(b.expiryDate) === "expired") ? (
+                                    <span className="text-[10px] font-bold text-red-700 bg-red-500/10 border border-red-400/30 px-2 py-0.5 rounded-full">Batch expired</span>
+                                  ) : (
+                                    item.batches.some((b) => b.quantity > 0 && expiryState(b.expiryDate) === "soon") && (
+                                      <span className="text-[10px] font-bold text-amber-800 bg-amber-400/20 border border-amber-400/40 px-2 py-0.5 rounded-full">Expiring soon</span>
+                                    )
+                                  )}
                                 </p>
+                                {item.model && <p className="text-[11px] font-medium text-slate-600 mt-0.5">Model: {item.model}</p>}
                                 <p className="text-[11px] text-slate-500 mt-0.5">
                                   Updated {fmtDate(item.updatedAt)}
                                   {item.lowStockLevel > 0 && <span> · Low level {fmtQty(item.lowStockLevel)}{unitText(item.unit)}</span>}
                                 </p>
+                                {item.batches.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpanded((e) => ({ ...e, [item.id]: !e[item.id] }))}
+                                    className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
+                                  >
+                                    <ChevronRight size={12} className={`transition-transform ${expanded[item.id] ? "rotate-90" : ""}`} />
+                                    {item.batches.length} {item.batches.length === 1 ? "batch" : "batches"} (expiry dates)
+                                  </button>
+                                )}
                               </div>
 
                               <div className="flex items-center gap-2 shrink-0">
@@ -763,14 +1076,24 @@ export default function InventoryManagementPage() {
                                   {item.unit && <span className="text-slate-500 font-semibold"> {formatUnit(item.unit)}</span>}
                                 </span>
                                 <button
-                                  onClick={() => setRestock({ item, amount: "", fromAdd: false })}
+                                  onClick={() => setRestock({ item, amount: "", expiryDate: "", fromAdd: false })}
                                   className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-500/10 transition-all cursor-pointer"
                                   title="Add stock (new stock arrived)"
                                 >
                                   <PackagePlus size={15} />
                                 </button>
+                                {!isChemicalId(item.categoryId) && (
+                                  <button
+                                    onClick={() => setRemoveStock({ item, quantity: "", reason: "", note: "" })}
+                                    disabled={item.quantity <= 0}
+                                    className="p-1.5 rounded-lg text-orange-600 hover:bg-orange-500/10 transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                                    title="Remove stock (broken, dismissed ...)"
+                                  >
+                                    <PackageMinus size={15} />
+                                  </button>
+                                )}
                                 <button
-                                  onClick={() => setEditItem({ id: item.id, form: toForm(item) })}
+                                  onClick={() => setEditItem({ id: item.id, form: toForm(item), hasBatches: item.batches.length > 0 })}
                                   className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-500/10 transition-all cursor-pointer"
                                   title="Edit item"
                                 >
@@ -784,6 +1107,8 @@ export default function InventoryManagementPage() {
                                   <Trash2 size={15} />
                                 </button>
                               </div>
+                            </div>
+                              {item.batches.length > 0 && expanded[item.id] && renderBatches(item)}
                             </li>
                           ))}
                         </ul>
@@ -793,6 +1118,41 @@ export default function InventoryManagementPage() {
               );
             })}
           </div>
+        )}
+      </div>
+
+      {/* Recent activity: stock taken out of the inventory */}
+      <div className={`${glass} p-6 rounded-3xl space-y-4`}>
+        <h3 className="font-semibold text-base text-slate-900 flex items-center gap-2 border-b border-white/60 pb-3">
+          <History size={18} className="text-blue-600" /> Recent Activity
+          <span className="text-xs font-medium text-slate-500">stock removed from the inventory</span>
+        </h3>
+        {removals.length === 0 ? (
+          <p className="py-6 text-center text-sm text-slate-500">Nothing has been removed yet.</p>
+        ) : (
+          <ul className="divide-y divide-white/70">
+            {removals.map((r) => {
+              const reason = REASON_STYLE[r.reason] ?? REASON_STYLE.OTHER;
+              return (
+                <li key={r.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-slate-800 flex flex-wrap items-center gap-2">
+                      {fmtQty(r.quantity)}{unitText(r.unit)} of {formatChem(r.itemName)}
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${reason.cls}`}>{reason.label}</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {r.categoryName}
+                      {r.serialNo !== null && ` · ${serialCode(r.serialNo)}`}
+                      {r.note && r.serialNo === null && ` · ${r.note}`}
+                    </p>
+                  </div>
+                  <p className="text-[11px] text-slate-500 shrink-0">
+                    {r.removedBy} · {new Date(r.createdAt).toLocaleString()}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </div>
 
@@ -807,7 +1167,14 @@ export default function InventoryManagementPage() {
                 <X size={20} />
               </button>
             </div>
-            <ItemFields mode="edit" form={editItem.form} setForm={(f) => setEditItem({ ...editItem, form: f })} categories={categories} />
+            <ItemFields
+              mode="edit"
+              form={editItem.form}
+              setForm={(f) => setEditItem({ ...editItem, form: f })}
+              categories={categories}
+              chemical={isChemicalId(editItem.form.categoryId)}
+              lockQuantity={editItem.hasBatches}
+            />
             <div className="flex justify-end gap-2">
               <Button onClick={() => setEditItem(null)} disabled={busy} className="bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-2xl h-10 px-5 font-semibold cursor-pointer">
                 Cancel
@@ -826,6 +1193,7 @@ export default function InventoryManagementPage() {
         const amt = Number(restock.amount);
         const valid = restock.amount !== "" && Number.isFinite(amt) && amt > 0;
         const after = restock.item.quantity + (valid ? amt : 0);
+        const chemicalRestock = isChemicalId(restock.item.categoryId);
         const afterState = stockState({ quantity: after, lowStockLevel: restock.item.lowStockLevel });
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm" onClick={() => !busy && setRestock(null)}>
@@ -875,6 +1243,29 @@ export default function InventoryManagementPage() {
                 />
               </div>
 
+              {chemicalRestock && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Expiry date <span className="font-medium text-slate-400">(optional)</span>
+                  </label>
+                  <input
+                    type="date"
+                    min={todayInput()}
+                    value={restock.expiryDate}
+                    onChange={(e) => setRestock({ ...restock, expiryDate: e.target.value })}
+                    className={glassField}
+                  />
+                  <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
+                    {restock.item.batches.length > 0 && (
+                      <span className="block font-semibold text-slate-600">
+                        Existing: {restock.item.batches.map((b) => `${formatDateOnly(b.expiryDate)} (${serialCode(b.serialNo)})`).join(", ")}
+                      </span>
+                    )}
+                    Same expiry date as an existing batch: the quantity is added to that batch. A different date creates a new batch with its own serial code and QR code.
+                  </p>
+                </div>
+              )}
+
               {valid && (
                 <p className={`text-xs font-semibold rounded-2xl px-3.5 py-2.5 ${afterState === "ok" ? "text-emerald-800 bg-emerald-100/70" : "text-amber-800 bg-amber-100/80"}`}>
                   New stock will be {fmtQty(after)}{unitText(restock.item.unit)}
@@ -894,6 +1285,98 @@ export default function InventoryManagementPage() {
           </div>
         );
       })()}
+
+      {/* Remove stock pop-up (non-chemical items) */}
+      {removeStock && (() => {
+        const qty = Number(removeStock.quantity);
+        const valid = removeStock.quantity !== "" && Number.isFinite(qty) && qty > 0 && qty <= removeStock.item.quantity;
+        return (
+          <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 backdrop-blur-sm" onClick={() => !busy && setRemoveStock(null)}>
+            <div className="flex min-h-full items-center justify-center p-4">
+              <div className="w-full max-w-sm rounded-3xl bg-white/95 backdrop-blur-2xl border border-white shadow-2xl p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
+                    <span className="p-2 rounded-xl bg-orange-100 text-orange-700">
+                      <PackageMinus size={16} />
+                    </span>
+                    Remove Stock
+                  </h3>
+                  <button onClick={() => setRemoveStock(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                    <X size={20} />
+                  </button>
+                </div>
+
+                <div className="rounded-2xl bg-slate-50/90 border border-slate-200/70 px-4 py-3 space-y-1">
+                  <p className="text-sm font-bold text-slate-900">{formatChem(removeStock.item.name)}</p>
+                  <p className="text-xs text-slate-600">
+                    Current stock: <span className="font-bold text-slate-800">{fmtQty(removeStock.item.quantity)}{unitText(removeStock.item.unit)}</span>
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">Quantity to remove *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    autoFocus
+                    value={removeStock.quantity}
+                    onChange={(e) => setRemoveStock({ ...removeStock, quantity: e.target.value })}
+                    placeholder="e.g. 2"
+                    className={glassField}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">Reason *</label>
+                  <GlassSelect
+                    value={removeStock.reason}
+                    onChange={(v) => setRemoveStock({ ...removeStock, reason: v })}
+                    options={[
+                      { value: "BROKEN", label: "Broken" },
+                      { value: "DISMISSED", label: "Dismissed" },
+                      { value: "OTHER", label: "Other" },
+                    ]}
+                    placeholder="Select a reason..."
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Note {removeStock.reason === "OTHER" ? "*" : <span className="font-medium text-slate-400">(optional)</span>}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    value={removeStock.note}
+                    onChange={(e) => setRemoveStock({ ...removeStock, note: e.target.value })}
+                    placeholder="e.g. Dropped in the lab"
+                    className={glassField}
+                  />
+                </div>
+
+                {valid && (
+                  <p className="text-xs font-semibold text-slate-700 bg-slate-100/80 rounded-2xl px-3.5 py-2.5">
+                    Stock after removal: {fmtQty(removeStock.item.quantity - qty)}{unitText(removeStock.item.unit)}. This is saved in Recent Activity.
+                  </p>
+                )}
+
+                <div className="flex justify-end gap-2">
+                  <Button onClick={() => setRemoveStock(null)} disabled={busy} className="bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-2xl h-10 px-5 font-semibold cursor-pointer">
+                    Cancel
+                  </Button>
+                  <Button onClick={saveRemoveStock} disabled={busy} className="bg-orange-600 hover:bg-orange-700 text-white rounded-2xl h-10 px-5 font-semibold cursor-pointer flex items-center gap-2">
+                    {busy && <Loader2 size={14} className="animate-spin" />} Remove Stock
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* QR code of a chemical batch */}
+      {qr && <BatchQrModal batch={qr} onClose={() => setQr(null)} />}
 
       {/* Rename category pop-up */}
       {renameCat && (
@@ -930,16 +1413,17 @@ export default function InventoryManagementPage() {
       {confirmDel && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm" onClick={() => !busy && setConfirmDel(null)}>
           <div className="w-full max-w-sm rounded-3xl bg-white/95 backdrop-blur-2xl border border-white shadow-2xl p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
-            <h3 className="font-bold text-base text-slate-900">Delete {confirmDel.kind}?</h3>
+            <h3 className="font-bold text-base text-slate-900">{confirmDel.kind === "batch" ? "Remove this batch?" : `Delete ${confirmDel.kind}?`}</h3>
             <p className="text-sm text-slate-600">
-              <span className="font-semibold text-slate-800">{formatChem(confirmDel.label)}</span> will be permanently deleted.
+              <span className="font-semibold text-slate-800">{formatChem(confirmDel.label)}</span>{" "}
+              {confirmDel.kind === "batch" ? (confirmDel.detail ?? "will be removed from the inventory.") : "will be permanently deleted."}
             </p>
             <div className="flex justify-end gap-2">
               <Button onClick={() => setConfirmDel(null)} disabled={busy} className="bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-2xl h-10 px-5 font-semibold cursor-pointer">
                 Cancel
               </Button>
               <Button onClick={doDelete} disabled={busy} className="bg-red-600 hover:bg-red-700 text-white rounded-2xl h-10 px-5 font-semibold cursor-pointer flex items-center gap-2">
-                {busy && <Loader2 size={14} className="animate-spin" />} Delete
+                {busy && <Loader2 size={14} className="animate-spin" />} {confirmDel.kind === "batch" ? "Remove" : "Delete"}
               </Button>
             </div>
           </div>
