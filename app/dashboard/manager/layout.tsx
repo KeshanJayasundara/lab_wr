@@ -104,6 +104,7 @@ export default function ManagerLayout({
     { name: "Dashboard", href: "/dashboard/manager", icon: LayoutDashboard },
     { name: "Test Verification Queue", href: "/dashboard/manager/verify", icon: CheckSquare },
     { name: "Reports & Exports", href: "/dashboard/manager/reports", icon: FileSpreadsheet },
+    { name: "Manage Report Formats", href: "/dashboard/manager/report-formats", icon: Layers },
     { name: "Import Past Data", href: "/dashboard/manager/import", icon: Upload },
     { name: "Analytics & Trends", href: "/dashboard/manager/analytics", icon: BarChart3 },
     { name: "Chemical Catalog", href: "/dashboard/manager/chemicals", icon: FlaskConical },

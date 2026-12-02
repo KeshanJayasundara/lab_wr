@@ -7,6 +7,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { FlaskConical, Send, RefreshCw, ChevronDown, Check, Sliders, CheckCircle2, AlertCircle, X, TestTube2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { evaluateStatus, resolveLimits } from "@/lib/status";
+import { tankFromUnitName } from "@/lib/paramMatch";
 
 // Shared frosted glass look
 const glass =
@@ -127,6 +128,7 @@ export default function WaterQualityTestingPage() {
   const [selectedCatId, setSelectedCatId] = useState("");
   const [selectedTypeId, setSelectedTypeId] = useState("");
   const [testingTime, setTestingTime] = useState("");
+  const [tankNo, setTankNo] = useState(""); // "1" | "2" - only for units that have two tanks
   
   // Mapping of parameterName -> entered value
   const [parameterValues, setParameterValues] = useState<{ [key: string]: string }>({});
@@ -176,6 +178,11 @@ export default function WaterQualityTestingPage() {
   // Filtered Parameters configured for the selected Tank/Unit
   const availableParameters = tankRanges.filter((r) => r.typeId === selectedTypeId);
 
+  // Sedimentation / Aeration units have 2 tanks: the technician says which tank the sample came from
+  const selectedUnit = types.find((t) => t.id === selectedTypeId);
+  // (units like "Aeration Tank 02" already say which tank it is, so the question is asked only when the unit name has no number)
+  const hasTwoTanks = /sediment|aerat/i.test(selectedUnit?.name ?? "") && !tankFromUnitName(selectedUnit?.name);
+
   // Auto-generate Unique Combined Sample ID using actual database codes (`cat.code` and `unit.code`)
   useEffect(() => {
     const today = new Date().toISOString().split("T")[0];
@@ -218,6 +225,11 @@ export default function WaterQualityTestingPage() {
       return;
     }
 
+    if (hasTwoTanks && !tankNo) {
+      setToast({ message: "Please choose Tank 1 or Tank 2", type: "error" });
+      return;
+    }
+
     const filledParams = availableParameters.filter((p) => parameterValues[p.parameterName] !== undefined && parameterValues[p.parameterName] !== "");
     if (filledParams.length === 0) {
       setToast({ message: "Please enter at least one parameter test value", type: "error" });
@@ -243,6 +255,7 @@ export default function WaterQualityTestingPage() {
             parameter: param.parameterName,
             value: val,
             unit: param.unit || "mg/L",
+            tankNo: hasTwoTanks ? Number(tankNo) : null,
           }),
         });
         const data = await res.json();
@@ -254,6 +267,7 @@ export default function WaterQualityTestingPage() {
       // Reset selections
       setSelectedCatId("");
       setSelectedTypeId("");
+      setTankNo("");
       setParameterValues({});
     } catch (err: any) {
       setToast({ message: err.message || "Failed to submit tests", type: "error" });
@@ -304,6 +318,7 @@ export default function WaterQualityTestingPage() {
               value={selectedTypeId}
               onChange={(id) => {
                 setSelectedTypeId(id);
+                setTankNo("");
                 setParameterValues({});
               }}
               placeholder="-- Choose Tank / Unit --"
@@ -312,6 +327,18 @@ export default function WaterQualityTestingPage() {
             />
           </div>
         </div>
+
+        {hasTwoTanks && (
+          <div className="space-y-1.5 max-w-sm">
+            <label className="text-xs font-bold text-slate-700">Step 2b: Which tank? (this unit has 2 tanks)</label>
+            <GlassSelect
+              value={tankNo}
+              onChange={(id) => setTankNo(id)}
+              placeholder="-- Choose Tank 1 or Tank 2 --"
+              options={[{ value: "1", label: "Tank 1" }, { value: "2", label: "Tank 2" }]}
+            />
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6 pt-1">
           <div className="space-y-1.5 min-w-0">

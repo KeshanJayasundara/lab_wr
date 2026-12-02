@@ -2,6 +2,10 @@ import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import path from "path";
 import { promises as fs } from "fs";
+import { formatChem } from "./chemFormat";
+import {
+  DEFAULT_FORMAT, FormatConfig, RowCfg, autoLabel, resolveFormula,
+} from "./reportFormatConfig";
 
 /**
  * Builds the "Daily Wastewater quality" workbook in the exact layout of
@@ -19,6 +23,8 @@ export type ReportRecord = {
   unit?: string | null;
   createdAt: Date | string;
   testedBy?: string | null;
+  /** 1 / 2 = which tank the sample came from (Sedimentation / Aeration). null = tank 1 */
+  tankNo?: number | null;
   type?: { name: string; category?: { name: string } | null } | null;
 };
 
@@ -32,128 +38,89 @@ const TPL_DAYS = 28; // template has 28 day columns (D..AE)
 const COLOMBO_OFFSET_MS = 5.5 * 60 * 60 * 1000; // lab works on Sri Lanka time
 const MONTH_NAMES = ["January","February","March","April","May","June","July","August","September","October","November","December"];
 
-// ---------- name matching ----------
-const SUP: Record<string, string> = {
-  "₀":"0","₁":"1","₂":"2","₃":"3","₄":"4","₅":"5","₆":"6","₇":"7","₈":"8","₉":"9",
-  "⁰":"0","¹":"1","²":"2","³":"3","⁴":"4","⁵":"5","⁶":"6","⁷":"7","⁸":"8","⁹":"9","ᶟ":"3",
-};
-const SUP_RE = new RegExp("[" + Object.keys(SUP).join("") + "]", "g");
-
-export function normName(s: string) {
-  return s.toLowerCase().replace(SUP_RE, (c) => SUP[c] || "").replace(/\([^)]*\)/g, "").replace(/[^a-z0-9]/g, "");
-}
-
-// "SV30 (%) 1" / "MLSS - 2" / "SV30 Tank 2"  ->  { base: "sv30", idx: 1|2 }
-function splitSample(raw: string) {
-  const m = raw.trim().match(/[\s\-_(#]0?([12])\)?\s*$/);
-  const idx = m ? (parseInt(m[1], 10) as 1 | 2) : undefined;
-  const base = normName(m ? raw.trim().slice(0, m.index) : raw);
-  return { base: base || normName(raw), idx };
-}
+import { normName, splitSample, shortKeys, expandKeys, tankFromUnitName, colorWave, isColorOf } from "./paramMatch";
+export { normName, shortKeys };
 
 export type RowSpec = { row: number; keys: string[]; idx?: 1 | 2 };
 export type Block = { loc: RegExp; timeRow?: number; rows: RowSpec[] };
 
-const BALANCE_DISINFECT_COMMON = (start: number): RowSpec[] => [
-  { row: start + 1, keys: ["temprature", "temperature", "temp"] },
-  { row: start + 2, keys: ["ph"] },
-  { row: start + 3, keys: ["do", "dissolvedoxygen"] },
-  { row: start + 4, keys: ["ammonia", "ammonianitrogen", "nh4n", "nh3n", "nh4"] },
-  { row: start + 5, keys: ["tss", "totalsuspendedsolids"] },
-  { row: start + 6, keys: ["cod"] },
-  { row: start + 7, keys: ["bod5", "bod"] },
-  { row: start + 8, keys: ["ec", "conductivity", "electricalconductivity"] },
-];
+/** parameters known to Test Management: id -> name / unit (so a row follows a rename) */
+export type ParamMap = Map<string, { name: string; unit?: string | null }>;
 
-export const BLOCKS: Block[] = [
-  {
-    loc: /balanc/i,
-    timeRow: 4,
-    rows: [
-      ...BALANCE_DISINFECT_COMMON(4),
-      { row: 13, keys: ["s2", "sulphide", "sulfide"] },
-      { row: 14, keys: ["totaln", "tn", "totalnitrogen"] },
-      { row: 15, keys: ["totalpo43", "totalpo4", "totalphosphate", "totalphosphorus"] },
-      { row: 16, keys: ["oilgrease", "oilandgrease", "og"] },
-    ],
-  },
-  {
-    loc: /disinfect/i,
-    timeRow: 19,
-    rows: [
-      ...BALANCE_DISINFECT_COMMON(19),
-      { row: 28, keys: ["totalchlorine"] },
-      { row: 29, keys: ["residualchlorine", "resichlorine", "freechlorine"] },
-      { row: 30, keys: ["fecolifm", "fecalcoliform", "faecalcoliform", "fcoliform", "ecoli"] },
-      { row: 31, keys: ["color436", "colour436"] },
-      { row: 32, keys: ["color525", "colour525"] },
-      { row: 33, keys: ["color620", "colour620"] },
-      { row: 34, keys: ["no2", "nitrite"] },
-      { row: 35, keys: ["no3", "nitrate"] },
-      { row: 36, keys: ["f", "fluoride"] },
-      { row: 37, keys: ["s2", "sulphide", "sulfide"] },
-      { row: 38, keys: ["reactivepo43", "reactivepo4", "reactivephosphate"] },
-      { row: 39, keys: ["fe", "iron"] },
-    ],
-  },
-  {
-    loc: /anoxic/i,
-    rows: [
-      { row: 41, keys: ["tank01", "tank1"] },
-      { row: 42, keys: ["tank02", "tank2"] },
-    ],
-  },
-  {
-    loc: /aerat/i,
-    rows: [
-      { row: 44, keys: ["sv30"], idx: 1 }, { row: 45, keys: ["sv30"], idx: 2 },
-      { row: 46, keys: ["mlss"], idx: 1 }, { row: 47, keys: ["mlss"], idx: 2 },
-      { row: 48, keys: ["mlvss"], idx: 1 }, { row: 49, keys: ["mlvss"], idx: 2 },
-      { row: 50, keys: ["svi"], idx: 1 }, { row: 51, keys: ["svi"], idx: 2 },
-      { row: 52, keys: ["fm", "fmratio"], idx: 1 }, { row: 53, keys: ["fm", "fmratio"], idx: 2 },
-      { row: 54, keys: ["hrt"] },
-      { row: 55, keys: ["sludgeload"], idx: 1 }, { row: 56, keys: ["sludgeload"], idx: 2 },
-    ],
-  },
-  {
-    loc: /sediment/i,
-    rows: [
-      { row: 58, keys: ["tss"], idx: 1 },
-      { row: 59, keys: ["tss"], idx: 2 },
-    ],
-  },
-];
-export const SLUDGE_ROW = 61;
-export const FLOW_ROW = 63;
+/** a report format ready to be used by the sheet builder */
+export type ResolvedFormat = {
+  cfg: FormatConfig;
+  params: ParamMap;
+  blocks: Block[];
+  sludgeRow: number;
+  flowRow: number;
+  /** "Additional parameters" rows of the month being built (worksheet rows are set per month by fillMonthSheet) */
+  customs?: { row: number; keys: string[]; loc: RegExp }[];
+};
 
-// Daily efficiency rows: (balancing row - disinfection row) / balancing row * 100  (same formula as the template)
-const EFFICIENCY: { row: number; inRow: number; outRow: number }[] = [
-  { row: 65, inRow: 8, outRow: 23 },
-  { row: 66, inRow: 9, outRow: 24 },
-  { row: 67, inRow: 10, outRow: 25 },
-  { row: 68, inRow: 11, outRow: 26 },
-  { row: 69, inRow: 13, outRow: 37 },
-];
+const rowKeys = (r: RowCfg, params?: ParamMap): string[] => {
+  const p = r.parameterId ? params?.get(r.parameterId) : undefined;
+  if (!p) return expandKeys(r.keys);
+  // linked parameter: its CURRENT name always matches (rename-proof), the old aliases stay as a safety net
+  return expandKeys([...new Set([normName(p.name), splitSample(p.name).base, ...shortKeys(p.name), ...r.keys])]);
+};
 
-export function findRow(rec: ReportRecord): number | null {
+export function blocksFromConfig(cfg: FormatConfig, params?: ParamMap): Block[] {
+  return cfg.blocks.map((b) => ({
+    loc: new RegExp(b.locPattern, "i"),
+    timeRow: b.timeRow,
+    rows: cfg.rows
+      .filter((r) => r.block === b.key && !r.eff)
+      .map((r) => ({ row: r.row, keys: rowKeys(r, params), idx: r.idx })),
+  }));
+}
+
+export function resolveFormat(cfg: FormatConfig = DEFAULT_FORMAT, params: ParamMap = new Map()): ResolvedFormat {
+  const rowOf = (id: string, fallback: number) => cfg.rows.find((r) => r.id === id)?.row ?? fallback;
+  return { cfg, params, blocks: blocksFromConfig(cfg, params), sludgeRow: rowOf("sludge", 61), flowRow: rowOf("flow", 63) };
+}
+
+const DEFAULT_RESOLVED = resolveFormat();
+
+// kept for lib/importTemplate.ts (it reads the default layout)
+export const BLOCKS: Block[] = DEFAULT_RESOLVED.blocks;
+export const SLUDGE_ROW = DEFAULT_RESOLVED.sludgeRow;
+export const FLOW_ROW = DEFAULT_RESOLVED.flowRow;
+
+export function findRow(rec: ReportRecord, fmt: ResolvedFormat = DEFAULT_RESOLVED): number | null {
   const tankName = `${rec.type?.name ?? ""}`;
   const full = normName(rec.parameter);
-  const { base, idx } = splitSample(rec.parameter);
+  const { base, idx: nameIdx } = splitSample(rec.parameter);
+  // tank number: chosen when the test was entered, else the number in the unit name ("Aeration Tank 02"), else a "… 2" ending in the parameter name
+  const idx = rec.tankNo === 1 || rec.tankNo === 2 ? rec.tankNo : tankFromUnitName(tankName) ?? nameIdx;
+  const shorts = shortKeys(rec.parameter);
 
-  if (/flow/.test(full)) return FLOW_ROW;
+  const hasShort = (keys: string[]) => shorts.length > 0 && shorts.some((k) => keys.includes(k));
+  const customs = (fmt.customs ?? []).filter((c) => c.loc.test(tankName));
+  const own = fmt.blocks.find((b) => b.loc.test(tankName));
+  const plain = own ? own.rows.filter((sp) => !sp.idx) : [];
 
-  for (const block of BLOCKS) {
+  // 1) the most exact match first: a name written in brackets ("Color (Red - 436)" -> red436), then the colour wavelength
+  for (const c of customs) if (hasShort(c.keys)) return c.row;
+  for (const sp of plain) { const w = colorWave(sp.keys); if (w && isColorOf(rec.parameter, w)) return sp.row; }
+  for (const sp of plain) if (hasShort(sp.keys)) return sp.row;
+  // 2) rows added by the manager win over the built-in layout (parameter + test unit must both match)
+  for (const c of customs) if (c.keys.includes(full) || c.keys.includes(base)) return c.row;
+
+  if (/flow/.test(full)) return fmt.flowRow;
+
+  for (const block of fmt.blocks) {
     if (!block.loc.test(tankName)) continue;
     for (const spec of block.rows) {
       if (spec.idx) {
-        if (spec.keys.includes(base) && (idx ?? 1) === spec.idx) return spec.row;
-      } else if (spec.keys.includes(full) || spec.keys.includes(base)) {
+        if ((spec.keys.includes(base) || shorts.some((k) => spec.keys.includes(k))) && (idx ?? 1) === spec.idx) return spec.row;
+      } else if (spec.keys.includes(full) || spec.keys.includes(base) || shorts.some((k) => spec.keys.includes(k))) {
         return spec.row;
       }
     }
     return null;
   }
-  if (/sludge/i.test(tankName)) return SLUDGE_ROW;
+  if (/sludge/i.test(tankName)) return fmt.sludgeRow;
   return null;
 }
 
@@ -174,7 +141,45 @@ export function monthRangeUtc({ year, month }: ReportMonth) {
 }
 
 // ---------- sheet builder ----------
-function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportRecord[], unmapped: any[]) {
+function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportRecord[], unmapped: any[], fmt0: ResolvedFormat) {
+  // "Additional parameters": rows added in the editor sit below the charts, so no built-in row ever moves.
+  // template charts end ~row N+86, the block starts 4 rows after that
+  const N0 = new Date(Date.UTC(ym.year, ym.month, 0)).getUTCDate();
+  const customBase = 70 + N0 + 20; // header row of the block
+  const customCfg = fmt0.cfg.rows.filter((r) => r.custom);
+  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const customsOf = (list: RowCfg[]) => list.map((r, k) => ({ row: customBase + 1 + k, keys: rowKeys(r, fmt0.params), loc: new RegExp(esc(r.locLabel || "\u0000"), "i") }));
+
+  // an extra colour that has no row yet (e.g. "Color (Green - 550)" tested in the Disinfection Tank) gets its own row
+  // in the "Additional parameters" block automatically, so it is never lost from the report
+  const monthKey0 = `${ym.year}-${String(ym.month).padStart(2, "0")}`;
+  const autoRows: RowCfg[] = [];
+  for (const rec of records) {
+    if (!/colou?r/i.test(rec.parameter) || !/disinfect/i.test(rec.type?.name ?? "")) continue;
+    if (!dayKey(colombo(rec.createdAt)).startsWith(monthKey0)) continue;
+    if (findRow(rec, { ...fmt0, customs: customsOf([...customCfg, ...autoRows]) })) continue;
+    const sk = shortKeys(rec.parameter);
+    const keys = sk.length ? sk : [normName(rec.parameter)];
+    autoRows.push({
+      id: `auto.${keys[0]}`, row: 0, block: "custom", templateLabel: rec.parameter, labelCell: "B", label: rec.parameter,
+      parameterId: null, keys, custom: true, locLabel: rec.type?.name ?? "Disinfection Tank",
+    });
+  }
+  customCfg.push(...autoRows);
+  const customRowNo = new Map(customCfg.map((r, k) => [r.id, customBase + 1 + k]));
+  const cfg: FormatConfig = {
+    ...fmt0.cfg,
+    rows: [...fmt0.cfg.rows.map((r) => (r.custom ? { ...r, row: customRowNo.get(r.id)! } : r)), ...autoRows.map((r) => ({ ...r, row: customRowNo.get(r.id)! }))],
+  };
+  const fmt: ResolvedFormat = { ...fmt0, cfg, customs: customsOf(customCfg) };
+  const EFFICIENCY = cfg.rows
+    .filter((r) => r.eff)
+    .map((r) => ({
+      row: r.row,
+      inRow: cfg.rows.find((x) => x.id === r.eff!.inId)!.row,
+      outRow: cfg.rows.find((x) => x.id === r.eff!.outId)!.row,
+    }));
+  const calcByRow = new Map<number, string>(cfg.rows.filter((r) => r.formula).map((r) => [r.row, r.formula as string]));
   const monthKey = `${ym.year}-${String(ym.month).padStart(2, "0")}`;
 
   // 1) map records -> (template row, day). latest record of the day wins
@@ -187,7 +192,7 @@ function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportR
     const c = colombo(rec.createdAt);
     const dk = dayKey(c);
     if (!dk.startsWith(monthKey)) continue;
-    const row = findRow(rec);
+    const row = findRow(rec, fmt);
     if (!row) {
       unmapped.push({ date: new Date(Date.UTC(c.getUTCFullYear(), c.getUTCMonth(), c.getUTCDate())), tank: rec.type?.name ?? "", parameter: rec.parameter, value: rec.value, unit: rec.unit ?? "", by: rec.testedBy ?? "" });
       continue;
@@ -198,7 +203,7 @@ function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportR
     const prev = cells.get(key);
     if (!prev || ts >= prev.ts) cells.set(key, { value: rec.value, ts });
 
-    const block = BLOCKS.find((b) => b.loc.test(rec.type?.name ?? ""));
+    const block = fmt.blocks.find((b) => b.loc.test(rec.type?.name ?? ""));
     if (block?.timeRow) {
       const tk = `${block.timeRow}|${dk}`;
       const t = firstTime.get(tk);
@@ -222,16 +227,15 @@ function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportR
   const statStyle: Record<number, any[]> = {};
   const statHeader: any[] = [];
   const statTemplateFormula: Record<number, boolean> = {};
-  const dayTplFormula: Record<number, string> = {}; // e.g. MLVSS = MLSS*0.81, SVI, F/M ... (column D of the template)
   for (let r = MAIN_FIRST; r <= MAIN_LAST; r++) {
     dayStyle[r] = clone(ws.getCell(r, COL_FIRST_DAY).style);
     statStyle[r] = [0, 1, 2, 3].map((k) => clone(ws.getCell(r, TPL_STAT_COL + k).style));
     const v: any = ws.getCell(r, TPL_STAT_COL).value;
     statTemplateFormula[r] = !!(v && typeof v === "object" && "formula" in v);
-    const dv: any = ws.getCell(r, COL_FIRST_DAY).value;
-    if (dv && typeof dv === "object" && "formula" in dv) dayTplFormula[r] = String(dv.formula);
   }
   for (let k = 0; k < 4; k++) statHeader.push(ws.getCell(3, TPL_STAT_COL + k).value);
+
+  const stdByCol = new Map<number, number>(cfg.standards.map((x) => [x.col, x.value]));
 
   // chart-data block (rows 70+): read the pattern of the first data row (71)
   const patt: { col: number; src?: number; konst?: any; style: any }[] = [];
@@ -281,10 +285,10 @@ function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportR
   }
 
   // 5) body rows
-  const timeRows = BLOCKS.filter((b) => b.timeRow).map((b) => b.timeRow as number);
+  const timeRows = fmt.blocks.filter((b) => b.timeRow).map((b) => b.timeRow as number);
   const dataRows = new Set<number>([
-    ...BLOCKS.flatMap((b) => b.rows.map((r) => r.row)),
-    SLUDGE_ROW, FLOW_ROW,
+    ...fmt.blocks.flatMap((b) => b.rows.map((r) => r.row)),
+    fmt.sludgeRow, fmt.flowRow,
   ]);
   const effRows = new Set(EFFICIENCY.map((e) => e.row));
 
@@ -301,10 +305,10 @@ function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportR
 
       const center = () => { cell.alignment = { ...(cell.alignment || {}), horizontal: "center", vertical: "middle" }; };
 
-      if (r === 18) {
+      if (r === cfg.disinfectionDateRow) {
         // "Date" row of the disinfection block: sample date = test day + 1 (same as the template)
         const [yy, mm, dd] = dayList[i].split("-").map(Number);
-        cell.value = new Date(Date.UTC(yy, mm - 1, dd + 1));
+        cell.value = new Date(Date.UTC(yy, mm - 1, dd + cfg.dateOffsetDays));
         cell.numFmt = "[$-409]d\\-mmm;@";
         center();
       } else if (effRows.has(r)) {
@@ -326,10 +330,9 @@ function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportR
         if (hit) {
           cell.value = hit.value;
           center();
-        } else if (dayTplFormula[r]) {
-          // calculated rows of the template (MLVSS, SVI, F/M, HRT, sludge load): keep the live formula
-          const L = letter(col);
-          const f = dayTplFormula[r].replace(/\b([A-Z]{1,2})(\d+)\b/g, (_m: string, c: string, n: string) => (c === "D" ? L : c) + n);
+        } else if (calcByRow.has(r)) {
+          // calculated rows (MLVSS, SVI, F/M, HRT, sludge load): live formula built from the format (constants editable)
+          const f = resolveFormula(calcByRow.get(r)!, letter(col), cfg);
           cell.value = { formula: `IFERROR(${f},"-")` } as any;
           center();
         } else if (dataRows.has(r)) {
@@ -355,6 +358,55 @@ function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportR
     cnt.numFmt = "0";
   }
 
+  // 5a) additional parameter rows (below the charts)
+  if (customCfg.length) {
+    const hdr = (c: number) => clone(ws.getCell(3, c).style);
+    const labelStyle = clone(ws.getCell(5, 2).style);
+    ws.getCell(customBase, 1).value = "Additional parameters"; ws.getCell(customBase, 1).style = hdr(1);
+    ws.getCell(customBase, 2).value = "Parameter"; ws.getCell(customBase, 2).style = hdr(2);
+    ws.getCell(customBase, 3).style = hdr(3);
+    dayList.forEach((dk, i) => {
+      const [y, m, d] = dk.split("-").map(Number);
+      const cell = ws.getCell(customBase, colOf(i));
+      cell.value = new Date(Date.UTC(y, m - 1, d)); cell.style = clone(dayStyle[3]);
+    });
+    for (let k = 0; k < 4; k++) { const cell = ws.getCell(customBase, statCol + k); cell.value = statHeader[k]; cell.style = clone(statStyle[3][k]); }
+    for (const rc of customCfg) {
+      const r = customRowNo.get(rc.id)!;
+      ws.getCell(r, 1).value = rc.locLabel || ""; ws.getCell(r, 1).style = clone(labelStyle);
+      ws.getCell(r, 2).style = clone(labelStyle);
+      ws.getCell(r, 3).style = clone(ws.getCell(5, 3).style);
+      for (let i = 0; i < N; i++) {
+        const cell = ws.getCell(r, colOf(i));
+        cell.style = clone(dayStyle[5]);
+        const hit = cells.get(`${r}|${dayList[i]}`);
+        cell.value = hit ? hit.value : "-";
+        cell.alignment = { ...(cell.alignment || {}), horizontal: "center", vertical: "middle" };
+      }
+      for (let k = 0; k < 4; k++) ws.getCell(r, statCol + k).style = clone(statStyle[5][k]);
+      const rng = rangeOf(r);
+      ws.getCell(r, statCol).value = { formula: `IF(COUNT(${rng})=0,"",AVERAGE(${rng}))` } as any;
+      ws.getCell(r, statCol + 1).value = { formula: `IF(COUNT(${rng})=0,"",MIN(${rng}))` } as any;
+      ws.getCell(r, statCol + 2).value = { formula: `IF(COUNT(${rng})=0,"",MAX(${rng}))` } as any;
+      ws.getCell(r, statCol + 3).value = { formula: `COUNT(${rng})` } as any;
+    }
+  }
+
+  // 5b) row labels (Report label, or the linked parameter's current name + unit) and hidden rows
+  const hasData = new Set<number>();
+  for (const k of cells.keys()) hasData.add(parseInt(k.split("|")[0], 10));
+  for (const rc of cfg.rows) {
+    if (rc.labelCell && !rc.eff) {
+      const p = rc.parameterId ? fmt.params.get(rc.parameterId) : undefined;
+      const text = rc.label && rc.label.trim() ? formatChem(rc.label.trim()) : p ? autoLabel(p.name, p.unit) : null;
+      if (text) ws.getCell(`${rc.labelCell}${rc.row}`).value = text;
+    } else if (rc.labelCell && rc.eff && rc.label && rc.label.trim()) {
+      ws.getCell(`${rc.labelCell}${rc.row}`).value = formatChem(rc.label.trim());
+    }
+    const emptyRow = cfg.hideEmptyRows && !rc.eff && !rc.formula && !hasData.has(rc.row);
+    if (rc.hidden || emptyRow) ws.getRow(rc.row).hidden = true;
+  }
+
   // 6) chart-data tables (rows 71..70+N)
   for (let i = 0; i < N; i++) {
     const r = 71 + i;
@@ -367,7 +419,7 @@ function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportR
         const ref = `${letter(colOf(i))}${p.src}`;
         cell.value = { formula: `IF(ISNUMBER(${ref}),${ref},NA())` } as any;
       }
-      else cell.value = p.konst;
+      else cell.value = stdByCol.get(p.col) ?? p.konst; // chart standard lines come from the format
     }
   }
 
@@ -456,7 +508,12 @@ async function graftCharts(buf: Buffer, tplBuf: Buffer, sheets: { name: string; 
 }
 
 // ---------- public API ----------
-export async function buildDailyReport(records: ReportRecord[], months: ReportMonth[]): Promise<Buffer> {
+export type BuildOptions = {
+  /** report format that applies to a month (default: the built-in layout) */
+  resolve?: (ym: ReportMonth) => ResolvedFormat;
+};
+
+export async function buildDailyReport(records: ReportRecord[], months: ReportMonth[], opts: BuildOptions = {}): Promise<Buffer> {
   const tplBuf = await fs.readFile(TEMPLATE_PATH);
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(tplBuf as any);
@@ -494,7 +551,7 @@ export async function buildDailyReport(records: ReportRecord[], months: ReportMo
   const unmapped: any[] = [];
   const sizes: { name: string; N: number }[] = [];
   for (const m of made) {
-    const { N } = fillMonthSheet(m.ws, m.ym, records, unmapped);
+    const { N } = fillMonthSheet(m.ws, m.ym, records, unmapped, opts.resolve?.(m.ym) ?? DEFAULT_RESOLVED);
     sizes.push({ name: m.name, N });
   }
 

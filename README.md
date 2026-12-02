@@ -43,3 +43,29 @@ Developer:TMDissanayake
 Developer:TMDissanayake
 
 Nipuna Keshan
+
+
+
+# Manage Report Formats - update (Phase 1)
+
+Extract this zip INTO the project root (same level as package.json), overwrite when asked.
+
+## New files
+- lib/reportFormatConfig.ts                      default layout, constants, standards, formula resolver (pure)
+- lib/reportFormatStore.ts                       database layer (versions, save, reset, restore, delete guard)
+- app/api/manager/report-formats/route.ts        GET / PUT / POST API
+- app/dashboard/manager/report-formats/page.tsx  "Manage Report Formats" page
+
+## Changed files
+- prisma/schema.prisma                           + ReportFormat, ReportFormatVersion
+- lib/dailyReport.ts                             row mapping / formulas / constants / standards / labels now come from the format
+- app/api/manager/reports/export/route.ts        exports with the format that was in force for the month
+- app/api/manager/parameters/route.ts            DELETE is blocked (clear message) while a report row uses the parameter
+- app/dashboard/manager/layout.tsx               sidebar item "Manage Report Formats"
+
+## Steps
+1. npx prisma db push        (adds the two new tables, nothing existing is touched)
+2. npx prisma generate
+3. npm run dev
+4. Manager > Manage Report Formats  (version 1 is created automatically from the current layout)
+5. Reports & Exports > export one month and compare with an export made before the update: it must be identical.

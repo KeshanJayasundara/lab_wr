@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { jwtVerify } from "jose";
 import JSZip from "jszip";
 import { buildDailyReport, monthRangeUtc, ReportMonth, ReportRecord } from "@/lib/dailyReport";
+import { makeResolver } from "@/lib/reportFormatStore";
 
 
 const JWT_SECRET = new TextEncoder().encode(
@@ -69,16 +70,20 @@ export async function GET(request: Request) {
         unit: r.unit,
         createdAt: r.createdAt,
         testedBy: r.testedBy,
+        tankNo: (r as any).tankNo ?? null,
         type: r.type ? { name: r.type.name, category: r.type.category ? { name: r.type.category.name } : null } : null,
       });
     }
+
+    // report format (rows / labels / constants / standards) that was in force for this month
+    const resolve = await makeResolver();
 
     const safe = (t: string) => t.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "Category";
 
     // one category -> plain Excel file
     if (categoryId !== "all") {
       const only = [...byCat.values()][0];
-      const buffer = await buildDailyReport(only.recs, [ym]);
+      const buffer = await buildDailyReport(only.recs, [ym], { resolve });
       return new NextResponse(new Uint8Array(buffer), {
         status: 200,
         headers: {
@@ -93,7 +98,7 @@ export async function GET(request: Request) {
     const zip = new JSZip();
     const used = new Set<string>();
     for (const { name, recs } of byCat.values()) {
-      const buffer = await buildDailyReport(recs, [ym]);
+      const buffer = await buildDailyReport(recs, [ym], { resolve });
       let file = `Daily_testing_records_${safe(name)}_${label}.xlsx`;
       for (let i = 2; used.has(file); i++) file = `Daily_testing_records_${safe(name)}_${i}_${label}.xlsx`;
       used.add(file);

@@ -52,6 +52,7 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const { sampleId, typeId, parameter, value, unit } = body;
+    const tankNo = body.tankNo === 1 || body.tankNo === 2 ? (body.tankNo as number) : null;
 
     if (!sampleId || !typeId || !parameter || value === undefined) {
       return NextResponse.json({ success: false, error: "All required fields must be filled" }, { status: 400 });
@@ -76,6 +77,7 @@ export async function POST(request: Request) {
         parameter: parameter.trim(),
         value: numValue,
         valueText: ratio ? ratio.text : null,
+        tankNo,
         unit: unit ? unit.trim() : "mg/L",
         status,
         testedBy: user.name || user.email || "Lab Technician",

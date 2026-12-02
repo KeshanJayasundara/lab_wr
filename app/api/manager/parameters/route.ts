@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { jwtVerify } from "jose";
+import { formatsUsingParameter } from "@/lib/reportFormatStore";
 
 const JWT_SECRET = new TextEncoder().encode(
   process.env.JWT_SECRET || "nwsdb_lims_super_secret_key_2026"
@@ -136,6 +137,15 @@ export async function DELETE(request: Request) {
   if (!id) return NextResponse.json({ success: false, error: "Test ID required" }, { status: 400 });
 
   try {
+    // a report format row that reads this parameter would silently lose its data -> stop and say where it is used
+    const used = await formatsUsingParameter(id);
+    if (used.length) {
+      const where = used.map((u) => `"${u.format}" (${u.rows.join(", ")})`).join("; ");
+      return NextResponse.json(
+        { success: false, error: `This parameter is used in report format ${where}. Open Manage Report Formats, change or unlink that row, then delete it.`, usedIn: used },
+        { status: 409 }
+      );
+    }
     await prisma.testParameter.delete({ where: { id } });
     return NextResponse.json({ success: true, message: "Test deleted successfully" }, { status: 200 });
   } catch (error: any) {
