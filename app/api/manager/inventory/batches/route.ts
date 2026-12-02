@@ -33,6 +33,7 @@ export async function DELETE(request: Request) {
       await tx.inventoryRemoval.create({
         data: {
           itemName: batch.item.name,
+          itemModel: batch.item.model,
           categoryName: batch.item.category.name,
           quantity: batch.quantity,
           unit: batch.item.unit,

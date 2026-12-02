@@ -71,6 +71,7 @@ type Item = {
 type Removal = {
   id: string;
   itemName: string;
+  itemModel?: string; // model of the removed item (older records have none)
   categoryName: string;
   quantity: number;
   unit: string;
@@ -164,6 +165,19 @@ const dayLabel = (iso: string) => {
   if (diff === 0) return "Today";
   if (diff === 1) return "Yesterday";
   return d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" });
+};
+
+// Lower-case, single-spaced text (to compare names / models)
+const norm = (t?: string | null) => (t ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+
+// "2 models · 15 pcs in total" for an item whose name is shared with other models in the same category
+// ("" when it is the only one with that name). The total is only shown when every model uses the same unit.
+const modelsNote = (all: Item[], item: Item) => {
+  const same = all.filter((i) => norm(i.name) === norm(item.name));
+  if (same.length < 2) return "";
+  const sameUnit = same.every((i) => i.unit === item.unit);
+  const total = same.reduce((sum, i) => sum + i.quantity, 0);
+  return `${same.length} models${sameUnit ? ` · ${fmtQty(total)}${unitText(item.unit)} in total` : ""}`;
 };
 
 // Page buttons under a category (only shown when the category has more than one page of items)
@@ -377,6 +391,11 @@ function ItemFields({
           placeholder="e.g. Model number or brand"
           className={glassField}
         />
+        {mode === "add" && (
+          <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
+            Same name with a different model is saved as a separate item, with its own quantity.
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-3">
@@ -528,8 +547,8 @@ export default function InventoryManagementPage() {
   const [removals, setRemovals] = useState<Removal[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
-  // Collapsed categories (everything is open by default) + the Add Item form (for the per-category shortcut)
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  // Open categories (everything is closed when the page loads, click a category to see its items) + the Add Item form (for the per-category shortcut)
+  const [openCats, setOpenCats] = useState<Record<string, boolean>>({});
   const itemFormRef = useRef<HTMLFormElement>(null);
 
   // Category cards: side by side (2 columns on wide screens) or one under another
@@ -612,9 +631,11 @@ export default function InventoryManagementPage() {
     const problem = validateItem(itemForm);
     if (problem) return setToast({ message: problem, type: "error" });
 
-    // Same item already in this category? Then the quantity is added to the stock it already has
-    const typed = itemForm.name.trim().replace(/\s+/g, " ").toLowerCase();
-    const existing = categories.find((c) => c.id === itemForm.categoryId)?.items.find((i) => i.name.toLowerCase() === typed);
+    // Same item already in this category (same name AND same model)? Then the quantity is added to the stock it already has.
+    // Same name with a different model is a separate item.
+    const existing = categories
+      .find((c) => c.id === itemForm.categoryId)
+      ?.items.find((i) => norm(i.name) === norm(itemForm.name) && norm(i.model) === norm(itemForm.model));
     if (existing) {
       setRestock({ item: existing, amount: itemForm.quantity, expiryDate: isChemicalId(itemForm.categoryId) ? itemForm.expiryDate : "", fromAdd: true });
       return;
@@ -632,6 +653,7 @@ export default function InventoryManagementPage() {
         expiryDate: isChemicalId(itemForm.categoryId) ? itemForm.expiryDate : "",
       });
       setItemForm(emptyForm(itemForm.categoryId)); // keep the category selected for quick multiple entries
+      setOpenCats((o) => ({ ...o, [itemForm.categoryId]: true })); // show the new item
       const warn = lowMessage(json.data as Item);
       const batchText = json.batch ? ` Batch ${serialCode(json.batch.serialNo)} created (QR code ready).` : "";
       setToast(
@@ -691,7 +713,10 @@ export default function InventoryManagementPage() {
         expiryDate: chemicalItem ? restock.expiryDate : "",
       });
       const updated = json.data as Item;
-      if (restock.fromAdd) setItemForm(emptyForm(restock.item.categoryId));
+      if (restock.fromAdd) {
+        setItemForm(emptyForm(restock.item.categoryId));
+        setOpenCats((o) => ({ ...o, [restock.item.categoryId]: true }));
+      }
       setRestock(null);
       const warn = lowMessage(updated);
       const batchText = json.batch
@@ -776,8 +801,8 @@ export default function InventoryManagementPage() {
     }
   };
 
-  const toggleCategory = (id: string) => setCollapsed((c) => ({ ...c, [id]: !c[id] }));
-  const setAllCollapsed = (value: boolean) => setCollapsed(Object.fromEntries(categories.map((c) => [c.id, value])));
+  const toggleCategory = (id: string) => setOpenCats((o) => ({ ...o, [id]: !o[id] }));
+  const setAllCollapsed = (value: boolean) => setOpenCats(Object.fromEntries(categories.map((c) => [c.id, !value])));
 
   // "Add item" button on a category: select that category in the form and jump to it
   const addItemTo = (categoryId: string) => {
@@ -792,7 +817,7 @@ export default function InventoryManagementPage() {
       categories
         .map((c) => {
           const catMatches = c.name.toLowerCase().includes(q);
-          const items = q ? (catMatches ? c.items : c.items.filter((i) => i.name.toLowerCase().includes(q) || i.unit.toLowerCase().includes(q))) : c.items;
+          const items = q ? (catMatches ? c.items : c.items.filter((i) => i.name.toLowerCase().includes(q) || i.unit.toLowerCase().includes(q) || (i.model ?? "").toLowerCase().includes(q))) : c.items;
           return { ...c, items, show: !q || catMatches || items.length > 0 };
         })
         .filter((c) => c.show),
@@ -1115,8 +1140,9 @@ export default function InventoryManagementPage() {
           <div className={layout === "grid" ? "grid grid-cols-1 xl:grid-cols-2 gap-4 items-start" : "space-y-4"}>
             {visible.map((cat) => {
               const total = categories.find((c) => c.id === cat.id)?.items.length ?? 0;
-              const isOpen = q ? true : !collapsed[cat.id]; // searching always shows the matches
+              const isOpen = q ? true : !!openCats[cat.id]; // searching always shows the matches
               const color = CAT_COLORS[Math.max(0, categories.findIndex((c) => c.id === cat.id)) % CAT_COLORS.length];
+              const allItems = categories.find((c) => c.id === cat.id)?.items ?? [];
               // 5 items per page (the page number is kept per category)
               const pageCount = Math.max(1, Math.ceil(cat.items.length / PAGE_SIZE));
               const page = Math.min(pages[cat.id] ?? 1, pageCount);
@@ -1185,6 +1211,11 @@ export default function InventoryManagementPage() {
                               <div className="min-w-0">
                                 <p className="text-sm font-semibold text-slate-800 break-words flex flex-wrap items-center gap-2">
                                   {formatChem(item.name)}
+                                  {item.model && (
+                                    <span className="text-[10px] font-bold text-indigo-700 bg-indigo-500/10 border border-indigo-400/30 px-2 py-0.5 rounded-full">
+                                      Model: {item.model}
+                                    </span>
+                                  )}
                                   {stockState(item) === "out" && (
                                     <span className="text-[10px] font-bold text-red-700 bg-red-500/10 border border-red-400/30 px-2 py-0.5 rounded-full">Out of stock</span>
                                   )}
@@ -1201,9 +1232,9 @@ export default function InventoryManagementPage() {
                                     )
                                   )}
                                 </p>
-                                {item.model && <p className="text-[11px] font-medium text-slate-600 mt-0.5">Model: {item.model}</p>}
                                 <p className="text-[11px] text-slate-500 mt-0.5">
                                   Updated {fmtDate(item.updatedAt)}
+                                  {modelsNote(allItems, item) && <span className="font-semibold text-indigo-700"> · {modelsNote(allItems, item)}</span>}
                                   {item.lowStockLevel > 0 && <span> · Low level {fmtQty(item.lowStockLevel)}{unitText(item.unit)}</span>}
                                 </p>
                                 {item.batches.length > 0 && (
@@ -1256,7 +1287,7 @@ export default function InventoryManagementPage() {
                                   <Edit3 size={15} />
                                 </button>
                                 <button
-                                  onClick={() => setConfirmDel({ kind: "item", id: item.id, label: item.name })}
+                                  onClick={() => setConfirmDel({ kind: "item", id: item.id, label: item.name, detail: item.model ? `Model: ${item.model}` : undefined })}
                                   className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 transition-all cursor-pointer"
                                   title="Delete item"
                                 >
@@ -1343,6 +1374,11 @@ export default function InventoryManagementPage() {
                           <div className="min-w-0 flex-1">
                             <p className="text-sm font-semibold text-slate-800 flex flex-wrap items-center gap-x-2 gap-y-1">
                               {formatChem(r.itemName)}
+                              {r.itemModel && (
+                                <span className="text-[10px] font-bold text-indigo-700 bg-indigo-500/10 border border-indigo-400/30 px-2 py-0.5 rounded-full">
+                                  Model: {r.itemModel}
+                                </span>
+                              )}
                               <span className="text-slate-500 font-semibold">
                                 · {fmtQty(r.quantity)}
                                 {unitText(r.unit)}
@@ -1444,12 +1480,13 @@ export default function InventoryManagementPage() {
 
               {restock.fromAdd && (
                 <p className="text-[11px] font-semibold text-blue-800 bg-blue-100/70 rounded-2xl px-3.5 py-2.5 leading-relaxed">
-                  This item already exists in this category, so the quantity will be added to its current stock (no duplicate is created).
+                  This item (same name and model) already exists in this category, so the quantity will be added to its current stock (no duplicate is created).
                 </p>
               )}
 
               <div className="rounded-2xl bg-slate-50/90 border border-slate-200/70 px-4 py-3 space-y-1">
                 <p className="text-sm font-bold text-slate-900">{formatChem(restock.item.name)}</p>
+                {restock.item.model && <p className="text-[11px] font-semibold text-indigo-700">Model: {restock.item.model}</p>}
                 <p className="text-xs text-slate-600">
                   Current stock: <span className="font-bold text-slate-800">{fmtQty(restock.item.quantity)}{unitText(restock.item.unit)}</span>
                 </p>
@@ -1540,6 +1577,7 @@ export default function InventoryManagementPage() {
 
                 <div className="rounded-2xl bg-slate-50/90 border border-slate-200/70 px-4 py-3 space-y-1">
                   <p className="text-sm font-bold text-slate-900">{formatChem(removeStock.item.name)}</p>
+                  {removeStock.item.model && <p className="text-[11px] font-semibold text-indigo-700">Model: {removeStock.item.model}</p>}
                   <p className="text-xs text-slate-600">
                     Current stock: <span className="font-bold text-slate-800">{fmtQty(removeStock.item.quantity)}{unitText(removeStock.item.unit)}</span>
                   </p>
@@ -1650,6 +1688,9 @@ export default function InventoryManagementPage() {
               <span className="font-semibold text-slate-800">{formatChem(confirmDel.label)}</span>{" "}
               {confirmDel.kind === "batch" ? (confirmDel.detail ?? "will be removed from the inventory.") : "will be permanently deleted."}
             </p>
+            {confirmDel.kind === "item" && confirmDel.detail && (
+              <p className="text-xs font-semibold text-indigo-700 bg-indigo-500/10 rounded-xl px-3 py-2">{confirmDel.detail}</p>
+            )}
             <div className="flex justify-end gap-2">
               <Button onClick={() => setConfirmDel(null)} disabled={busy} className="bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-2xl h-10 px-5 font-semibold cursor-pointer">
                 Cancel

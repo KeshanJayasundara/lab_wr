@@ -49,6 +49,7 @@ export async function POST(request: Request) {
       await tx.inventoryRemoval.create({
         data: {
           itemName: item.name,
+          itemModel: item.model,
           categoryName: item.category.name,
           quantity,
           unit: item.unit,
