@@ -20,7 +20,7 @@ export async function GET(request: Request) {
     const [categories, removals] = await Promise.all([
       prisma.inventoryCategory.findMany({
         orderBy: { name: "asc" },
-        include: { items: { orderBy: { name: "asc" }, include: { batches: { orderBy: { expiryDate: "asc" } } } } },
+        include: { items: { orderBy: [{ name: "asc" }, { model: "asc" }], include: { batches: { orderBy: { expiryDate: "asc" } } } } },
       }),
       prisma.inventoryRemoval.findMany({ where: { createdAt: { gte: since } }, orderBy: { createdAt: "desc" }, take: 200 }),
     ]);

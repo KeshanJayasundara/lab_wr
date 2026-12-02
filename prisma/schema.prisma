@@ -42,6 +42,7 @@ model TestRecord {
   type       TestType? @relation(fields: [typeId], references: [id], onDelete: SetNull)
   parameter  String    // e.g., pH, Turbidity, COD, BOD
   value      Float
+  valueText  String?   // Original text for ratio results, e.g. "1:2" (value then holds 1/2)
   unit       String    // e.g., mg/L, NTU
   status     String    // Normal, Warning, Critical
   testedBy   String
@@ -393,7 +394,8 @@ model InventoryStockItem {
   createdAt  DateTime          @default(now())
   updatedAt  DateTime          @updatedAt
 
-  @@unique([categoryId, name])
+  // Same name is allowed again when the model is different (e.g. two models of the same beaker)
+  @@unique([categoryId, name, model])
   @@index([categoryId])
 }
 
@@ -424,6 +426,7 @@ model InventoryBatch {
 model InventoryRemoval {
   id           String    @id @default(uuid())
   itemName     String
+  itemModel    String    @default("") // model of the item when it was removed ("" = none)
   categoryName String
   quantity     Float
   unit         String

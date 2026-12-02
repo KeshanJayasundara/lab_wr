@@ -53,13 +53,22 @@ function parseExpiry(raw: unknown): { error: string } | { expiryDate: Date | nul
   return { expiryDate: date };
 }
 
-async function nameTaken(categoryId: string, name: string, exceptId?: string) {
+// An item is the same item only when BOTH the name and the model match (case does not matter).
+// Same name + different model = a separate item with its own quantity.
+async function itemTaken(categoryId: string, name: string, model: string, exceptId?: string) {
   const found = await prisma.inventoryStockItem.findFirst({
-    where: { categoryId, name: { equals: name, mode: "insensitive" }, ...(exceptId ? { NOT: { id: exceptId } } : {}) },
+    where: {
+      categoryId,
+      name: { equals: name, mode: "insensitive" },
+      model: { equals: model, mode: "insensitive" },
+      ...(exceptId ? { NOT: { id: exceptId } } : {}),
+    },
     select: { id: true },
   });
   return !!found;
 }
+
+const itemLabel = (name: string, model: string) => (model ? `"${name}" (model ${model})` : `"${name}"`);
 
 // POST: add an item to a category.
 // Chemical category only: an expiry date can be given, which creates the first batch (serial code + QR code).
@@ -78,8 +87,8 @@ export async function POST(request: Request) {
 
     const category = await prisma.inventoryCategory.findUnique({ where: { id: parsed.categoryId }, select: { id: true, name: true } });
     if (!category) return fail("Selected category no longer exists", 404);
-    if (await nameTaken(parsed.categoryId, parsed.name)) {
-      return fail(`"${parsed.name}" already exists in ${category.name}. Use "Add stock" on it to increase its quantity.`, 409);
+    if (await itemTaken(parsed.categoryId, parsed.name, parsed.model)) {
+      return fail(`${itemLabel(parsed.name, parsed.model)} already exists in ${category.name}. Use "Add stock" on it to increase its quantity.`, 409);
     }
 
     if (expiry.expiryDate) {
@@ -145,8 +154,8 @@ export async function PUT(request: Request) {
 
     const category = await prisma.inventoryCategory.findUnique({ where: { id: parsed.categoryId }, select: { id: true, name: true } });
     if (!category) return fail("Selected category no longer exists", 404);
-    if (await nameTaken(parsed.categoryId, parsed.name, id)) {
-      return fail(`"${parsed.name}" already exists in ${category.name}`, 409);
+    if (await itemTaken(parsed.categoryId, parsed.name, parsed.model, id)) {
+      return fail(`${itemLabel(parsed.name, parsed.model)} already exists in ${category.name}`, 409);
     }
 
     const updated = await prisma.inventoryStockItem.update({
