@@ -14,6 +14,7 @@ import {
   PackagePlus,
   Layers,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Check,
   Folder,
@@ -39,6 +40,21 @@ const glassField =
 // Units offered in the dropdown. "Other" lets the manager type any other unit.
 const UNIT_OPTIONS = ["kg", "g", "mg", "L", "mL", "pcs", "Tablet", "Box", "Bottle", "Pack", "Set"];
 const OTHER = "Other";
+
+// Quick-pick chemical names for the Add Item form (same list as the Chemical Catalog page).
+// They are typed in plain text; formatChem() shows them in the standard format (H2SO4 -> H₂SO₄).
+const COMMON_CHEMICALS = [
+  "Aluminum Sulfate (Alum)",
+  "Chlorine Cl2",
+  "Sodium Hydroxide NaOH",
+  "Calcium Hydroxide Ca(OH)2",
+  "Sulfuric Acid H2SO4",
+  "Hydrochloric Acid HCl",
+  "Ferric Chloride FeCl3",
+  "Ammonia NH3",
+  "Poly Aluminium Chloride (PAC)",
+  "Sodium Hypochlorite NaOCl",
+];
 
 type Batch = { id: string; serialNo: number; expiryDate: string; quantity: number };
 type Item = {
@@ -131,6 +147,84 @@ const plural = (n: number) => `${n} ${n === 1 ? "item" : "items"}`;
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
 const fmtQty = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 3 });
+
+// Items shown per page inside each category
+const PAGE_SIZE = 5;
+// Recent Activity: records are shown for this many days after the removal, then hidden automatically
+// (they are NOT deleted from the database). Keep the same number in app/api/manager/inventory/route.ts
+const ACTIVITY_DAYS = 14;
+// Recent Activity rows shown before "Show more"
+const ACTIVITY_PAGE = 8;
+
+// "Today", "Yesterday" or "Monday, 30 Nov" (used to group Recent Activity by day)
+const dayLabel = (iso: string) => {
+  const d = new Date(iso);
+  const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((startOf(new Date()) - startOf(d)) / 86400000);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  return d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" });
+};
+
+// Page buttons under a category (only shown when the category has more than one page of items)
+function Pager({
+  page,
+  pageCount,
+  total,
+  pageSize,
+  onPage,
+}: {
+  page: number;
+  pageCount: number;
+  total: number;
+  pageSize: number;
+  onPage: (p: number) => void;
+}) {
+  if (total <= pageSize) return null;
+  const from = (page - 1) * pageSize + 1;
+  const to = Math.min(page * pageSize, total);
+  const start = Math.max(1, Math.min(page - 2, pageCount - 4));
+  const nums = Array.from({ length: Math.min(5, pageCount) }, (_, i) => start + i);
+  const btn = "min-w-8 h-8 px-2 rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center justify-center";
+  return (
+    <div className="flex flex-col sm:flex-row items-center justify-between gap-2 px-4 py-2.5 border-t border-white/70 bg-white/40">
+      <p className="text-[11px] font-medium text-slate-500">
+        Showing {from}–{to} of {total} items
+      </p>
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => onPage(page - 1)}
+          disabled={page <= 1}
+          aria-label="Previous page"
+          className={`${btn} text-slate-600 hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed`}
+        >
+          <ChevronLeft size={15} />
+        </button>
+        {nums.map((n) => (
+          <button
+            key={n}
+            type="button"
+            onClick={() => onPage(n)}
+            aria-current={n === page ? "page" : undefined}
+            className={`${btn} ${n === page ? "bg-blue-600 text-white shadow" : "text-slate-600 hover:bg-white"}`}
+          >
+            {n}
+          </button>
+        ))}
+        <button
+          type="button"
+          onClick={() => onPage(page + 1)}
+          disabled={page >= pageCount}
+          aria-label="Next page"
+          className={`${btn} text-slate-600 hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed`}
+        >
+          <ChevronRight size={15} />
+        </button>
+      </div>
+    </div>
+  );
+}
 
 // Glass-effect dropdown (same look as the dropdowns on the Chemical Catalog page)
 function GlassSelect({
@@ -240,6 +334,35 @@ function ItemFields({
           placeholder="e.g. Sodium Hydroxide NaOH"
           className={glassField}
         />
+        {/* Chemical category: show the name in the standard chemical format while typing (the saved text stays plain) */}
+        {chemical &&
+          (form.name.trim() ? (
+            <div className="mt-2 flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs">
+              <span className="text-slate-500">Preview:</span>
+              <span className="font-bold text-emerald-900 text-sm break-words">{formatChem(form.name)}</span>
+            </div>
+          ) : (
+            <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
+              Tip: type <b>NH3</b> → NH₃, <b>H2SO4</b> → H₂SO₄. For charges use ^ (e.g. <b>NH4^+</b> → NH₄⁺).
+            </p>
+          ))}
+        {chemical && mode === "add" && !form.name.trim() && (
+          <div className="pt-2 space-y-1.5">
+            <p className="text-[11px] font-semibold text-slate-600">Quick pick:</p>
+            <div className="flex flex-wrap gap-1.5">
+              {COMMON_CHEMICALS.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setForm({ ...form, name: n })}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-semibold text-emerald-800 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 transition-all cursor-pointer"
+                >
+                  {formatChem(n)}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <div>
@@ -411,6 +534,11 @@ export default function InventoryManagementPage() {
 
   // Category cards: side by side (2 columns on wide screens) or one under another
   const [layout, setLayout] = useState<"grid" | "list">("grid");
+
+  // Current page of each category (5 items per page) + Recent Activity filter / "show more"
+  const [pages, setPages] = useState<Record<string, number>>({});
+  const [activityFilter, setActivityFilter] = useState("ALL");
+  const [activityShown, setActivityShown] = useState(ACTIVITY_PAGE);
 
   useEffect(() => {
     if (!toast) return;
@@ -672,6 +800,27 @@ export default function InventoryManagementPage() {
   );
 
   const totalItems = categories.reduce((sum, c) => sum + c.items.length, 0);
+
+  // Recent Activity: filter chips, rows and day groups
+  const reasonCounts = removals.reduce<Record<string, number>>((m, r) => {
+    m[r.reason] = (m[r.reason] ?? 0) + 1;
+    return m;
+  }, {});
+  const activeFilter = activityFilter === "ALL" || reasonCounts[activityFilter] ? activityFilter : "ALL";
+  const activityTabs = [
+    { key: "ALL", label: "All", count: removals.length },
+    ...Object.keys(REASON_STYLE)
+      .filter((k) => reasonCounts[k])
+      .map((k) => ({ key: k, label: REASON_STYLE[k].label, count: reasonCounts[k] })),
+  ];
+  const filteredRemovals = activeFilter === "ALL" ? removals : removals.filter((r) => r.reason === activeFilter);
+  const removalGroups = filteredRemovals.slice(0, activityShown).reduce<{ label: string; rows: Removal[] }[]>((groups, r) => {
+    const label = dayLabel(r.createdAt);
+    const last = groups[groups.length - 1];
+    if (last && last.label === label) last.rows.push(r);
+    else groups.push({ label, rows: [r] });
+    return groups;
+  }, []);
   // Chemical batches that are expired or expire within EXPIRY_WARN_DAYS days (earliest first)
   const expiryAlerts = categories
     .flatMap((c) =>
@@ -941,7 +1090,10 @@ export default function InventoryManagementPage() {
               <input
                 type="text"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPages({});
+                }}
                 placeholder="Search item, unit or category..."
                 className={`${glassField} pl-9`}
               />
@@ -965,6 +1117,10 @@ export default function InventoryManagementPage() {
               const total = categories.find((c) => c.id === cat.id)?.items.length ?? 0;
               const isOpen = q ? true : !collapsed[cat.id]; // searching always shows the matches
               const color = CAT_COLORS[Math.max(0, categories.findIndex((c) => c.id === cat.id)) % CAT_COLORS.length];
+              // 5 items per page (the page number is kept per category)
+              const pageCount = Math.max(1, Math.ceil(cat.items.length / PAGE_SIZE));
+              const page = Math.min(pages[cat.id] ?? 1, pageCount);
+              const pageItems = cat.items.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
               return (
                 <section key={cat.id} className="rounded-2xl bg-white/50 border border-white/70 overflow-hidden">
@@ -1023,7 +1179,7 @@ export default function InventoryManagementPage() {
                     ) : (
                       <>
                         <ul className="divide-y divide-white/70 border-t border-white/70">
-                          {cat.items.map((item) => (
+                          {pageItems.map((item) => (
                             <li key={item.id} className="hover:bg-white/60 transition-colors">
                             <div className="flex items-center justify-between gap-3 px-4 py-3">
                               <div className="min-w-0">
@@ -1112,6 +1268,13 @@ export default function InventoryManagementPage() {
                             </li>
                           ))}
                         </ul>
+                        <Pager
+                          page={page}
+                          pageCount={pageCount}
+                          total={cat.items.length}
+                          pageSize={PAGE_SIZE}
+                          onPage={(p) => setPages((prev) => ({ ...prev, [cat.id]: p }))}
+                        />
                       </>
                     ))}
                 </section>
@@ -1121,39 +1284,108 @@ export default function InventoryManagementPage() {
         )}
       </div>
 
-      {/* Recent activity: stock taken out of the inventory */}
+      {/* Recent activity: stock taken out of the inventory (last ACTIVITY_DAYS days) */}
       <div className={`${glass} p-6 rounded-3xl space-y-4`}>
-        <h3 className="font-semibold text-base text-slate-900 flex items-center gap-2 border-b border-white/60 pb-3">
-          <History size={18} className="text-blue-600" /> Recent Activity
-          <span className="text-xs font-medium text-slate-500">stock removed from the inventory</span>
-        </h3>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/60 pb-3">
+          <h3 className="font-semibold text-base text-slate-900 flex items-center gap-2">
+            <History size={18} className="text-blue-600" /> Recent Activity
+            {removals.length > 0 && (
+              <span className="text-[11px] font-bold text-blue-700 bg-blue-500/10 px-2.5 py-0.5 rounded-full">{removals.length}</span>
+            )}
+          </h3>
+          <p className="text-xs font-medium text-slate-500">Stock removed in the last {ACTIVITY_DAYS} days</p>
+        </div>
+
         {removals.length === 0 ? (
-          <p className="py-6 text-center text-sm text-slate-500">Nothing has been removed yet.</p>
+          <div className="py-8 flex flex-col items-center gap-2 text-center">
+            <span className="p-3 rounded-2xl bg-emerald-500/10 text-emerald-600">
+              <CheckCircle2 size={22} />
+            </span>
+            <p className="text-sm font-semibold text-slate-700">No stock removed in the last {ACTIVITY_DAYS} days</p>
+            <p className="text-xs text-slate-500">Broken, dismissed, expired or expiring stock will appear here.</p>
+          </div>
         ) : (
-          <ul className="divide-y divide-white/70">
-            {removals.map((r) => {
-              const reason = REASON_STYLE[r.reason] ?? REASON_STYLE.OTHER;
-              return (
-                <li key={r.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-800 flex flex-wrap items-center gap-2">
-                      {fmtQty(r.quantity)}{unitText(r.unit)} of {formatChem(r.itemName)}
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${reason.cls}`}>{reason.label}</span>
-                    </p>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      {r.categoryName}
-                      {r.serialNo !== null && ` · ${serialCode(r.serialNo)}`}
-                      {r.note && r.serialNo === null && ` · ${r.note}`}
-                    </p>
-                  </div>
-                  <p className="text-[11px] text-slate-500 shrink-0">
-                    {r.removedBy} · {new Date(r.createdAt).toLocaleString()}
-                  </p>
-                </li>
-              );
-            })}
-          </ul>
+          <>
+            {/* Filter by reason */}
+            {activityTabs.length > 2 && (
+              <div className="flex flex-wrap gap-1.5">
+                {activityTabs.map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => {
+                      setActivityFilter(t.key);
+                      setActivityShown(ACTIVITY_PAGE);
+                    }}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                      activeFilter === t.key ? "bg-blue-600 text-white border-blue-600 shadow" : "bg-white/60 text-slate-600 border-white/80 hover:bg-white"
+                    }`}
+                  >
+                    {t.label} <span className={activeFilter === t.key ? "text-blue-100" : "text-slate-400"}>{t.count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Grouped by day */}
+            <div className="space-y-4">
+              {removalGroups.map((g) => (
+                <div key={g.label}>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">{g.label}</p>
+                  <ul className="rounded-2xl bg-white/50 border border-white/70 divide-y divide-white/70 overflow-hidden">
+                    {g.rows.map((r) => {
+                      const reason = REASON_STYLE[r.reason] ?? REASON_STYLE.OTHER;
+                      return (
+                        <li key={r.id} className="flex items-start gap-3 px-3.5 py-3">
+                          <span className={`p-2 rounded-xl border shrink-0 ${reason.cls}`}>
+                            <PackageMinus size={15} />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-semibold text-slate-800 flex flex-wrap items-center gap-x-2 gap-y-1">
+                              {formatChem(r.itemName)}
+                              <span className="text-slate-500 font-semibold">
+                                · {fmtQty(r.quantity)}
+                                {unitText(r.unit)}
+                              </span>
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${reason.cls}`}>{reason.label}</span>
+                            </p>
+                            <p className="text-[11px] text-slate-500 mt-0.5 break-words">
+                              {r.categoryName}
+                              {r.serialNo !== null && ` · ${serialCode(r.serialNo)}`}
+                              {r.note && r.serialNo === null && ` · ${r.note}`}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="text-[11px] font-semibold text-slate-600">
+                              {new Date(r.createdAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+                            </p>
+                            <p className="text-[11px] text-slate-400">{r.removedBy}</p>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))}
+            </div>
+
+            {filteredRemovals.length > ACTIVITY_PAGE && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setActivityShown((n) => (n < filteredRemovals.length ? n + ACTIVITY_PAGE : ACTIVITY_PAGE))}
+                  className="px-4 py-1.5 rounded-full text-xs font-semibold text-blue-700 hover:bg-blue-500/10 cursor-pointer"
+                >
+                  {activityShown < filteredRemovals.length ? `Show more (${filteredRemovals.length - activityShown} more)` : "Show less"}
+                </button>
+              </div>
+            )}
+          </>
         )}
+
+        <p className="text-[11px] text-slate-400 text-center">
+          Each record is shown for {ACTIVITY_DAYS} days after the removal, then it is hidden automatically. Nothing is deleted from the database.
+        </p>
       </div>
 
       {/* Edit item pop-up */}
@@ -1448,8 +1680,3 @@ export default function InventoryManagementPage() {
     </div>
   );
 }
-
-
-
-
-
