@@ -1,6 +1,7 @@
 "use client";
 
 import { formatChem, formatUnit } from "@/lib/chemFormat";
+import { displayValue, isRatioUnit } from "@/lib/ratio";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { FileText, Search, CheckCircle2, Clock, XCircle, Filter, Edit3, Lock, X, AlertCircle, Loader2, ChevronDown, ShieldCheck, Layers, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -158,7 +159,7 @@ export default function TechnicianHistoryPage() {
       return;
     }
     setEditingRecord(r);
-    setEditValue(r.value.toString());
+    setEditValue(displayValue(r));
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -396,7 +397,7 @@ export default function TechnicianHistoryPage() {
                       return (
                         <div key={r.id} className="px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                           <div className="min-w-0 font-mono text-xs text-slate-800 break-words">
-                            <strong>{formatChem(r.parameter)}:</strong> {r.value} {formatUnit(r.unit)}
+                            <strong>{formatChem(r.parameter)}:</strong> {displayValue(r)} {formatUnit(r.unit)}
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             <StatusBadge status={r.status} />
@@ -497,9 +498,10 @@ export default function TechnicianHistoryPage() {
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-slate-700">Correct Value</label>
                   <input
-                    type="number"
-                    inputMode="decimal"
-                    step="any"
+                    type={isRatioUnit(editingRecord?.unit) ? "text" : "number"}
+                    inputMode={isRatioUnit(editingRecord?.unit) ? "text" : "decimal"}
+                    step={isRatioUnit(editingRecord?.unit) ? undefined : "any"}
+                    placeholder={isRatioUnit(editingRecord?.unit) ? "e.g. 1:2" : undefined}
                     value={editValue}
                     onChange={(e) => setEditValue(e.target.value)}
                     className={glassInput}

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { jwtVerify } from "jose";
+import { isRatioUnit, parseRatio } from "@/lib/ratio";
 import { evaluateFromDb } from "@/lib/statusSync";
 
 const JWT_SECRET = new TextEncoder().encode(
@@ -46,6 +47,7 @@ export async function PUT(request: Request) {
 
     let calculatedStatus = record.status;
     let newVal = record.value;
+    let newText: string | null = record.valueText ?? null;
 
     if (value !== undefined) {
       const diffMs = Date.now() - new Date(record.createdAt).getTime();
@@ -54,7 +56,12 @@ export async function PUT(request: Request) {
         return NextResponse.json({ success: false, error: "24-hour update window has expired." }, { status: 400 });
       }
 
-      newVal = parseFloat(value);
+      const ratio = isRatioUnit(record.unit) ? parseRatio(value) : null;
+      if (isRatioUnit(record.unit) && !ratio) {
+        return NextResponse.json({ success: false, error: "Ratio must be typed like 1:2" }, { status: 400 });
+      }
+      newVal = ratio ? ratio.value : parseFloat(value);
+      newText = ratio ? ratio.text : null;
       if (isNaN(newVal)) {
         return NextResponse.json({ success: false, error: "Invalid value number" }, { status: 400 });
       }
@@ -66,7 +73,7 @@ export async function PUT(request: Request) {
       where: { id },
       data: {
         ...(isVerified !== undefined ? { isVerified: Boolean(isVerified) } : {}),
-        ...(value !== undefined ? { value: newVal, status: calculatedStatus } : {}),
+        ...(value !== undefined ? { value: newVal, valueText: newText, status: calculatedStatus } : {}),
       },
       include: {
         type: {

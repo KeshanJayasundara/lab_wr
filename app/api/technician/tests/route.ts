@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { jwtVerify } from "jose";
 import { evaluateFromDb, withLiveStatus } from "@/lib/statusSync";
+import { isRatioUnit, parseRatio } from "@/lib/ratio";
 
 const JWT_SECRET = new TextEncoder().encode(
   process.env.JWT_SECRET || "nwsdb_lims_super_secret_key_2026"
@@ -56,7 +57,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: "All required fields must be filled" }, { status: 400 });
     }
 
-    const numValue = parseFloat(value);
+    // Ratio parameters are typed as "a:b" (e.g. 1:2); everything else is a plain number
+    const ratio = isRatioUnit(unit) ? parseRatio(value) : null;
+    if (isRatioUnit(unit) && !ratio) {
+      return NextResponse.json({ success: false, error: "Ratio must be typed like 1:2" }, { status: 400 });
+    }
+    const numValue = ratio ? ratio.value : parseFloat(value);
     if (isNaN(numValue)) {
       return NextResponse.json({ success: false, error: "Test value must be a valid number" }, { status: 400 });
     }
@@ -69,6 +75,7 @@ export async function POST(request: Request) {
         typeId,
         parameter: parameter.trim(),
         value: numValue,
+        valueText: ratio ? ratio.text : null,
         unit: unit ? unit.trim() : "mg/L",
         status,
         testedBy: user.name || user.email || "Lab Technician",
@@ -117,13 +124,20 @@ export async function PUT(request: Request) {
       return NextResponse.json({ success: false, error: "1-hour edit grace window has expired." }, { status: 400 });
     }
 
-    const numValue = parseFloat(value);
+    // Ratio records are edited as "a:b"; the unit stays as originally saved
+    const ratio = isRatioUnit(record.unit) ? parseRatio(value) : null;
+    if (isRatioUnit(record.unit) && !ratio) {
+      return NextResponse.json({ success: false, error: "Ratio must be typed like 1:2" }, { status: 400 });
+    }
+    const numValue = ratio ? ratio.value : parseFloat(value);
     if (isNaN(numValue)) {
       return NextResponse.json({ success: false, error: "Value must be a valid number" }, { status: 400 });
     }
+    const oldShown = record.valueText ?? String(record.value);
+    const newShown = ratio ? ratio.text : String(numValue);
 
     // Nothing changed -> no update, no notification
-    if (numValue === record.value) {
+    if (ratio ? ratio.text === record.valueText : numValue === record.value) {
       return NextResponse.json({ success: true, unchanged: true, data: record }, { status: 200 });
     }
 
@@ -142,14 +156,14 @@ export async function PUT(request: Request) {
     const [updated] = await prisma.$transaction([
       prisma.testRecord.update({
         where: { id },
-        data: { value: numValue, status: newStatus },
+        data: { value: numValue, valueText: ratio ? ratio.text : null, status: newStatus },
         include: { type: { include: { category: true } } },
       }),
       prisma.managerNotification.create({
         data: {
           type: "TEST_EDITED",
           title: "Test result edited",
-          message: `${editedBy} changed ${record.parameter} from ${record.value} to ${numValue} ${record.unit} (${unitName}, ${record.sampleId})`,
+          message: `${editedBy} changed ${record.parameter} from ${oldShown} to ${newShown} ${record.unit} (${unitName}, ${record.sampleId})`,
           data: {
             recordId: record.id,
             sampleId: record.sampleId,
@@ -157,8 +171,8 @@ export async function PUT(request: Request) {
             unitName,
             parameter: record.parameter,
             unit: record.unit,
-            oldValue: record.value,
-            newValue: numValue,
+            oldValue: oldShown,
+            newValue: newShown,
             oldStatus,
             newStatus,
             editedBy,

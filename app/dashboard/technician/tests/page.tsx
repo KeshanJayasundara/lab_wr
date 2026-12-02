@@ -1,6 +1,7 @@
 "use client";
 
 import { formatChem, formatUnit } from "@/lib/chemFormat";
+import { isRatioUnit, parseRatio } from "@/lib/ratio";
 import React, { useEffect, useRef, useState } from "react";
 import { FlaskConical, Send, RefreshCw, ChevronDown, Check, Sliders, CheckCircle2, AlertCircle, X, TestTube2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -197,7 +198,7 @@ export default function WaterQualityTestingPage() {
 
   // Live evaluation of entered value against configured standards
   const evaluateLiveStatus = (valStr: string, config: any) => {
-    const val = parseFloat(valStr);
+    const val = config && isRatioUnit(config.unit) ? (parseRatio(valStr)?.value ?? NaN) : parseFloat(valStr);
     if (isNaN(val) || !config) return { text: "Pending value", color: "text-slate-500 bg-slate-400/10 border-slate-300" };
 
     if (!resolveLimits(config)) {
@@ -219,6 +220,12 @@ export default function WaterQualityTestingPage() {
     const filledParams = availableParameters.filter((p) => parameterValues[p.parameterName] !== undefined && parameterValues[p.parameterName] !== "");
     if (filledParams.length === 0) {
       setToast({ message: "Please enter at least one parameter test value", type: "error" });
+      return;
+    }
+
+    const badRatio = filledParams.find((p) => isRatioUnit(p.unit) && !parseRatio(parameterValues[p.parameterName]));
+    if (badRatio) {
+      setToast({ message: `${formatChem(badRatio.parameterName)}: ratio must be typed like 1:2`, type: "error" });
       return;
     }
 
@@ -364,10 +371,10 @@ export default function WaterQualityTestingPage() {
 
                       <div className="flex items-center gap-2">
                         <input
-                          type="number"
-                          inputMode="decimal"
-                          step="any"
-                          placeholder="Enter value..."
+                          type={isRatioUnit(param.unit) ? "text" : "number"}
+                          inputMode={isRatioUnit(param.unit) ? "text" : "decimal"}
+                          step={isRatioUnit(param.unit) ? undefined : "any"}
+                          placeholder={isRatioUnit(param.unit) ? "Enter ratio, e.g. 1:2" : "Enter value..."}
                           value={val}
                           onChange={(e) => handleValueChange(param.parameterName, e.target.value)}
                           className={glassInputSm}

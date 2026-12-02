@@ -43,6 +43,7 @@ type RawRecord = {
   typeId: string | null;
   parameter: string;
   value: number;
+  valueText?: string | null;
   unit: string;
   status: string;
   testedBy: string;
@@ -57,6 +58,7 @@ type ParamRow = {
   id: string;
   parameter: string;
   value: number;
+  valueText?: string | null;
   unit: string;
   status: string;
   chemicals: string[];
@@ -134,6 +136,7 @@ export default function AdminTestRecordsPage() {
           id: r.id,
           parameter: r.parameter,
           value: r.value,
+          valueText: r.valueText ?? null,
           unit: r.unit,
           status: r.status,
           chemicals: (r.typeId && chemMap.get(`${r.typeId}::${r.parameter}`)) || [],
@@ -350,7 +353,7 @@ export default function AdminTestRecordsPage() {
                       <div key={r.id} className="px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                         <div className="min-w-0">
                           <div className="font-mono text-xs text-slate-800 break-words">
-                            <strong>{formatChem(r.parameter)}:</strong> {fmtNum(r.value)} {formatUnit(r.unit)}
+                            <strong>{formatChem(r.parameter)}:</strong> {r.valueText ? r.valueText : fmtNum(r.value)} {formatUnit(r.unit)}
                           </div>
                           <ChemicalList items={r.chemicals} />
                         </div>
@@ -446,7 +449,7 @@ export default function AdminTestRecordsPage() {
                       <div key={r.id} className="px-3 py-2.5">
                         <div className="flex items-center justify-between gap-3">
                           <span className="font-mono font-bold text-indigo-700 break-words min-w-0">
-                            {formatChem(r.parameter)}: {fmtNum(r.value)} {formatUnit(r.unit)}
+                            {formatChem(r.parameter)}: {r.valueText ? r.valueText : fmtNum(r.value)} {formatUnit(r.unit)}
                           </span>
                           <span className={`shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${statusClass(r.status)}`}>
                             {r.status}

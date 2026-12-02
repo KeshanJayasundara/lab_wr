@@ -92,6 +92,7 @@ export const LAB_UNITS: UnitOption[] = [
   { value: "mV", label: "mV (millivolts – ORP / redox potential)" },
   { value: "Pt-Co", label: "Pt-Co (colour)" },
   { value: "%", label: "% (percentage)" },
+  { value: "ratio", label: "ratio (a:b, e.g. 1:2)" },
   { value: "L", label: "L (litre)" },
   { value: "mL", label: "mL (millilitre)" },
   { value: "g", label: "g (gram)" },
