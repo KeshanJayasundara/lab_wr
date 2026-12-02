@@ -2,6 +2,7 @@
 
 import { formatChem, formatUnit } from "@/lib/chemFormat";
 import { displayValue, isRatioUnit } from "@/lib/ratio";
+import { RatioInput } from "@/components/RatioInput";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { FileText, Search, CheckCircle2, Clock, XCircle, Filter, Edit3, Lock, X, AlertCircle, Loader2, ChevronDown, ShieldCheck, Layers, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -497,16 +498,19 @@ export default function TechnicianHistoryPage() {
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-slate-700">Correct Value</label>
-                  <input
-                    type={isRatioUnit(editingRecord?.unit) ? "text" : "number"}
-                    inputMode={isRatioUnit(editingRecord?.unit) ? "text" : "decimal"}
-                    step={isRatioUnit(editingRecord?.unit) ? undefined : "any"}
-                    placeholder={isRatioUnit(editingRecord?.unit) ? "e.g. 1:2" : undefined}
-                    value={editValue}
-                    onChange={(e) => setEditValue(e.target.value)}
-                    className={glassInput}
-                    required
-                  />
+                  {isRatioUnit(editingRecord?.unit) ? (
+                    <RatioInput value={editValue} onChange={setEditValue} className={glassInput} required />
+                  ) : (
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="any"
+                      value={editValue}
+                      onChange={(e) => setEditValue(e.target.value)}
+                      className={glassInput}
+                      required
+                    />
+                  )}
                 </div>
 
                 <p className="text-[11px] text-slate-500 italic bg-blue-50/50 p-2.5 rounded-xl border border-blue-100">

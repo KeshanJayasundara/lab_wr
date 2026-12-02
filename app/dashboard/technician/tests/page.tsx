@@ -2,6 +2,7 @@
 
 import { formatChem, formatUnit } from "@/lib/chemFormat";
 import { isRatioUnit, parseRatio } from "@/lib/ratio";
+import { RatioInput } from "@/components/RatioInput";
 import React, { useEffect, useRef, useState } from "react";
 import { FlaskConical, Send, RefreshCw, ChevronDown, Check, Sliders, CheckCircle2, AlertCircle, X, TestTube2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -225,7 +226,7 @@ export default function WaterQualityTestingPage() {
 
     const badRatio = filledParams.find((p) => isRatioUnit(p.unit) && !parseRatio(parameterValues[p.parameterName]));
     if (badRatio) {
-      setToast({ message: `${formatChem(badRatio.parameterName)}: ratio must be typed like 1:2`, type: "error" });
+      setToast({ message: `${formatChem(badRatio.parameterName)}: enter both numbers of the ratio (the second cannot be 0)`, type: "error" });
       return;
     }
 
@@ -370,15 +371,23 @@ export default function WaterQualityTestingPage() {
                       </div>
 
                       <div className="flex items-center gap-2">
-                        <input
-                          type={isRatioUnit(param.unit) ? "text" : "number"}
-                          inputMode={isRatioUnit(param.unit) ? "text" : "decimal"}
-                          step={isRatioUnit(param.unit) ? undefined : "any"}
-                          placeholder={isRatioUnit(param.unit) ? "Enter ratio, e.g. 1:2" : "Enter value..."}
-                          value={val}
-                          onChange={(e) => handleValueChange(param.parameterName, e.target.value)}
-                          className={glassInputSm}
-                        />
+                        {isRatioUnit(param.unit) ? (
+                          <RatioInput
+                            value={val}
+                            onChange={(v) => handleValueChange(param.parameterName, v)}
+                            className={glassInputSm}
+                          />
+                        ) : (
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            step="any"
+                            placeholder="Enter value..."
+                            value={val}
+                            onChange={(e) => handleValueChange(param.parameterName, e.target.value)}
+                            className={glassInputSm}
+                          />
+                        )}
                         <span className="text-xs font-bold text-slate-600 shrink-0 px-2">{formatUnit(param.unit || "mg/L")}</span>
                       </div>
                     </div>
