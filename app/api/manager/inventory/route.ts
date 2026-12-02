@@ -3,6 +3,10 @@ import { prisma } from "@/lib/prisma";
 import { verifyManagerUser } from "@/lib/managerAuth";
 import { syncExpiryNotifications } from "@/lib/expiryAlerts";
 
+// Recent Activity only lists removals from the last 14 days. Older records are NOT deleted, they stay in the database.
+// (Keep the same number as ACTIVITY_DAYS in app/dashboard/manager/inventory/page.tsx)
+const ACTIVITY_DAYS = 14;
+
 // GET: every category with its items and their expiry batches, plus the recent removals
 // (one request fills the whole Inventory Management page)
 export async function GET(request: Request) {
@@ -10,6 +14,7 @@ export async function GET(request: Request) {
   if (!manager) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
 
   try {
+    const since = new Date(Date.now() - ACTIVITY_DAYS * 24 * 60 * 60 * 1000);
     await syncExpiryNotifications(); // makes sure the expiry alerts exist whenever the manager opens this page
 
     const [categories, removals] = await Promise.all([
@@ -17,7 +22,7 @@ export async function GET(request: Request) {
         orderBy: { name: "asc" },
         include: { items: { orderBy: { name: "asc" }, include: { batches: { orderBy: { expiryDate: "asc" } } } } },
       }),
-      prisma.inventoryRemoval.findMany({ orderBy: { createdAt: "desc" }, take: 15 }),
+      prisma.inventoryRemoval.findMany({ where: { createdAt: { gte: since } }, orderBy: { createdAt: "desc" }, take: 200 }),
     ]);
     return NextResponse.json({ success: true, data: categories, removals }, { status: 200 });
   } catch {
