@@ -170,14 +170,18 @@ const dayLabel = (iso: string) => {
 // Lower-case, single-spaced text (to compare names / models)
 const norm = (t?: string | null) => (t ?? "").trim().replace(/\s+/g, " ").toLowerCase();
 
-// "2 models · 15 pcs in total" for an item whose name is shared with other models in the same category
-// ("" when it is the only one with that name). The total is only shown when every model uses the same unit.
-const modelsNote = (all: Item[], item: Item) => {
-  const same = all.filter((i) => norm(i.name) === norm(item.name));
-  if (same.length < 2) return "";
-  const sameUnit = same.every((i) => i.unit === item.unit);
-  const total = same.reduce((sum, i) => sum + i.quantity, 0);
-  return `${same.length} models${sameUnit ? ` · ${fmtQty(total)}${unitText(item.unit)} in total` : ""}`;
+// Items of one category grouped by name: the same name with different models becomes ONE entry
+// (shown as a single row that opens to list its models).
+type ItemGroup = { key: string; name: string; items: Item[] };
+const groupByName = (items: Item[]): ItemGroup[] => {
+  const map = new Map<string, ItemGroup>();
+  for (const it of items) {
+    const key = norm(it.name);
+    const g = map.get(key);
+    if (g) g.items.push(it);
+    else map.set(key, { key, name: it.name, items: [it] });
+  }
+  return Array.from(map.values());
 };
 
 // Page buttons under a category (only shown when the category has more than one page of items)
@@ -393,7 +397,7 @@ function ItemFields({
         />
         {mode === "add" && (
           <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
-            Same name with a different model is saved as a separate item, with its own quantity.
+            Same name with a different model is kept under the same item (click the item to see its models). Quantity is counted per model and totalled on the item.
           </p>
         )}
       </div>
@@ -546,6 +550,7 @@ export default function InventoryManagementPage() {
   const [qr, setQr] = useState<QrBatch | null>(null);
   const [removals, setRemovals] = useState<Removal[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [selectedModel, setSelectedModel] = useState<string | null>(null); // model row picked inside an opened item
 
   // Open categories (everything is closed when the page loads, click a category to see its items) + the Add Item form (for the per-category shortcut)
   const [openCats, setOpenCats] = useState<Record<string, boolean>>({});
@@ -1139,82 +1144,59 @@ export default function InventoryManagementPage() {
         ) : (
           <div className={layout === "grid" ? "grid grid-cols-1 xl:grid-cols-2 gap-4 items-start" : "space-y-4"}>
             {visible.map((cat) => {
-              const total = categories.find((c) => c.id === cat.id)?.items.length ?? 0;
+              const total = groupByName(categories.find((c) => c.id === cat.id)?.items ?? []).length;
               const isOpen = q ? true : !!openCats[cat.id]; // searching always shows the matches
               const color = CAT_COLORS[Math.max(0, categories.findIndex((c) => c.id === cat.id)) % CAT_COLORS.length];
               const allItems = categories.find((c) => c.id === cat.id)?.items ?? [];
-              // 5 items per page (the page number is kept per category)
-              const pageCount = Math.max(1, Math.ceil(cat.items.length / PAGE_SIZE));
+              // Same name + different models = one entry. 5 entries per page (the page number is kept per category)
+              const groups = groupByName(cat.items);
+              const totalGroups = groupByName(allItems).length;
+              const pageCount = Math.max(1, Math.ceil(groups.length / PAGE_SIZE));
               const page = Math.min(pages[cat.id] ?? 1, pageCount);
-              const pageItems = cat.items.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+              const pageGroups = groups.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
-              return (
-                <section key={cat.id} className="rounded-2xl bg-white/50 border border-white/70 overflow-hidden">
-                  {/* Category header */}
-                  <div className="flex items-center justify-between gap-3 px-4 py-3 bg-white/60">
-                    <button
-                      type="button"
-                      onClick={() => !q && toggleCategory(cat.id)}
-                      aria-expanded={isOpen}
-                      className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
-                    >
-                      <ChevronRight size={16} className={`shrink-0 text-slate-500 transition-transform duration-200 ${isOpen ? "rotate-90" : ""}`} />
-                      <span className={`p-2 rounded-xl bg-gradient-to-br ${color} text-white shadow shrink-0`}>
-                        <Folder size={15} />
-                      </span>
-                      <span className="font-bold text-sm text-slate-900 truncate">{cat.name}</span>
-                      <span className="text-[11px] font-bold text-blue-700 bg-blue-500/10 px-2.5 py-0.5 rounded-full shrink-0">
-                        {q && cat.items.length !== total ? `${cat.items.length} of ${total} items` : plural(total)}
-                      </span>
-                    </button>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        onClick={() => addItemTo(cat.id)}
-                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/10 transition-all cursor-pointer"
-                        title={`Add an item to ${cat.name}`}
-                      >
-                        <Plus size={14} /> <span className="hidden sm:inline">Add item</span>
-                      </button>
-                      <button
-                        onClick={() => setRenameCat({ id: cat.id, name: cat.name })}
-                        className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-500/10 transition-all cursor-pointer"
-                        title="Rename category"
-                      >
-                        <Edit3 size={15} />
-                      </button>
-                      <button
-                        onClick={() => setConfirmDel({ kind: "category", id: cat.id, label: cat.name })}
-                        className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 transition-all cursor-pointer"
-                        title="Delete category"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Items */}
-                  {isOpen &&
-                    (cat.items.length === 0 ? (
-                      <div className="px-4 py-6 text-center border-t border-white/70">
-                        <p className="text-xs text-slate-500">No items in this category yet.</p>
-                        <button onClick={() => addItemTo(cat.id)} className="mt-2 text-xs font-semibold text-emerald-700 hover:underline cursor-pointer">
-                          + Add the first item
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        <ul className="divide-y divide-white/70 border-t border-white/70">
-                          {pageItems.map((item) => (
-                            <li key={item.id} className="hover:bg-white/60 transition-colors">
-                            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              const renderItemRow = (item: Item, child: boolean, dim = false) => (
+                <li key={item.id} className={child ? "relative pl-9 pr-3 py-1.5" : "hover:bg-white/60 transition-colors"}>
+                {child && (
+                  <>
+                    <span className="absolute left-5 top-0 bottom-0 w-px bg-indigo-300/70" aria-hidden />
+                    <span className="absolute left-5 top-1/2 w-3 h-px bg-indigo-300/70" aria-hidden />
+                  </>
+                )}
+                <div
+                  className={
+                    child
+                      ? `rounded-xl border transition-all duration-200 ${
+                          selectedModel === item.id
+                            ? "bg-white border-indigo-500 ring-2 ring-indigo-300/70 shadow-md"
+                            : `bg-white/60 border-white hover:border-indigo-300 hover:bg-white ${dim ? "opacity-50" : ""}`
+                        }`
+                      : ""
+                  }
+                >
+                            <div
+                              onClick={child ? () => setSelectedModel((cur) => (cur === item.id ? null : item.id)) : undefined}
+                              className={`flex items-center justify-between gap-3 py-3 pr-4 ${child ? "pl-4 cursor-pointer" : "pl-4"}`}
+                            >
                               <div className="min-w-0">
                                 <p className="text-sm font-semibold text-slate-800 break-words flex flex-wrap items-center gap-2">
-                                  {formatChem(item.name)}
-                                  {item.model && (
-                                    <span className="text-[10px] font-bold text-indigo-700 bg-indigo-500/10 border border-indigo-400/30 px-2 py-0.5 rounded-full">
-                                      Model: {item.model}
+                                  {child ? (
+                                    <span className="flex items-center gap-2">
+                                      <span className="text-[10px] font-bold uppercase tracking-wide text-indigo-500">Model</span>
+                                      <span className="text-sm font-bold text-slate-900">{item.model || "No model"}</span>
                                     </span>
+                                  ) : (
+                                    <>
+                                      {formatChem(item.name)}
+                                      {item.model && (
+                                        <span className="text-[10px] font-bold text-indigo-700 bg-indigo-500/10 border border-indigo-400/30 px-2 py-0.5 rounded-full">
+                                          Model: {item.model}
+                                        </span>
+                                      )}
+                                    </>
+                                  )}
+                                  {child && selectedModel === item.id && (
+                                    <span className="text-[10px] font-bold text-white bg-indigo-600 px-2 py-0.5 rounded-full">Selected</span>
                                   )}
                                   {stockState(item) === "out" && (
                                     <span className="text-[10px] font-bold text-red-700 bg-red-500/10 border border-red-400/30 px-2 py-0.5 rounded-full">Out of stock</span>
@@ -1234,13 +1216,15 @@ export default function InventoryManagementPage() {
                                 </p>
                                 <p className="text-[11px] text-slate-500 mt-0.5">
                                   Updated {fmtDate(item.updatedAt)}
-                                  {modelsNote(allItems, item) && <span className="font-semibold text-indigo-700"> · {modelsNote(allItems, item)}</span>}
                                   {item.lowStockLevel > 0 && <span> · Low level {fmtQty(item.lowStockLevel)}{unitText(item.unit)}</span>}
                                 </p>
                                 {item.batches.length > 0 && (
                                   <button
                                     type="button"
-                                    onClick={() => setExpanded((e) => ({ ...e, [item.id]: !e[item.id] }))}
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      setExpanded((e) => ({ ...e, [item.id]: !e[item.id] }));
+                                    }}
                                     className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
                                   >
                                     <ChevronRight size={12} className={`transition-transform ${expanded[item.id] ? "rotate-90" : ""}`} />
@@ -1249,7 +1233,7 @@ export default function InventoryManagementPage() {
                                 )}
                               </div>
 
-                              <div className="flex items-center gap-2 shrink-0">
+                              <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
                                 <span
                                   className={`text-sm font-bold tabular-nums whitespace-nowrap px-3 py-1 rounded-xl border ${
                                     stockState(item) === "out"
@@ -1295,14 +1279,160 @@ export default function InventoryManagementPage() {
                                 </button>
                               </div>
                             </div>
+                              {child && selectedModel === item.id && (
+                                <div className="mx-4 mb-3 pt-3 border-t border-indigo-100 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                  {[
+                                    ["Quantity", `${fmtQty(item.quantity)}${unitText(item.unit)}`],
+                                    ["Low stock level", item.lowStockLevel > 0 ? `${fmtQty(item.lowStockLevel)}${unitText(item.unit)}` : "Not set"],
+                                    ["Last updated", fmtDate(item.updatedAt)],
+                                    ["Status", stockState(item) === "out" ? "Out of stock" : stockState(item) === "low" ? "Low stock" : "In stock"],
+                                  ].map(([label, value]) => (
+                                    <div key={label} className="rounded-lg bg-indigo-50/70 px-3 py-2">
+                                      <p className="text-[10px] font-semibold uppercase tracking-wide text-indigo-500">{label}</p>
+                                      <p className="text-xs font-bold text-slate-800 mt-0.5">{value}</p>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                               {item.batches.length > 0 && expanded[item.id] && renderBatches(item)}
+                              </div>
                             </li>
-                          ))}
+              );
+
+              return (
+                <section key={cat.id} className="rounded-2xl bg-white/50 border border-white/70 overflow-hidden">
+                  {/* Category header */}
+                  <div className="flex items-center justify-between gap-3 px-4 py-3 bg-white/60">
+                    <button
+                      type="button"
+                      onClick={() => !q && toggleCategory(cat.id)}
+                      aria-expanded={isOpen}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <ChevronRight size={16} className={`shrink-0 text-slate-500 transition-transform duration-200 ${isOpen ? "rotate-90" : ""}`} />
+                      <span className={`p-2 rounded-xl bg-gradient-to-br ${color} text-white shadow shrink-0`}>
+                        <Folder size={15} />
+                      </span>
+                      <span className="font-bold text-sm text-slate-900 truncate">{cat.name}</span>
+                      <span className="text-[11px] font-bold text-blue-700 bg-blue-500/10 px-2.5 py-0.5 rounded-full shrink-0">
+                        {q && groups.length !== total ? `${groups.length} of ${total} items` : plural(total)}
+                      </span>
+                    </button>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => addItemTo(cat.id)}
+                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/10 transition-all cursor-pointer"
+                        title={`Add an item to ${cat.name}`}
+                      >
+                        <Plus size={14} /> <span className="hidden sm:inline">Add item</span>
+                      </button>
+                      <button
+                        onClick={() => setRenameCat({ id: cat.id, name: cat.name })}
+                        className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-500/10 transition-all cursor-pointer"
+                        title="Rename category"
+                      >
+                        <Edit3 size={15} />
+                      </button>
+                      <button
+                        onClick={() => setConfirmDel({ kind: "category", id: cat.id, label: cat.name })}
+                        className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 transition-all cursor-pointer"
+                        title="Delete category"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Items */}
+                  {isOpen &&
+                    (cat.items.length === 0 ? (
+                      <div className="px-4 py-6 text-center border-t border-white/70">
+                        <p className="text-xs text-slate-500">No items in this category yet.</p>
+                        <button onClick={() => addItemTo(cat.id)} className="mt-2 text-xs font-semibold text-emerald-700 hover:underline cursor-pointer">
+                          + Add the first item
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <ul className="divide-y divide-white/70 border-t border-white/70">
+                          {pageGroups.map((g) => {
+                            if (g.items.length === 1) return renderItemRow(g.items[0], false);
+                            const gKey = `grp:${cat.id}:${g.key}`;
+                            const gOpen = q ? true : !!expanded[gKey];
+                            const sameUnit = g.items.every((i) => i.unit === g.items[0].unit);
+                            const gTotal = g.items.reduce((sum, i) => sum + i.quantity, 0);
+                            const outCount = g.items.filter((i) => stockState(i) === "out").length;
+                            const lowCount = g.items.filter((i) => stockState(i) === "low").length;
+                            return (
+                              <li key={gKey} className={`transition-colors border-l-4 ${gOpen ? "border-indigo-500 bg-indigo-50/50" : "border-transparent"}`}>
+                                <div
+                                  role="button"
+                                  tabIndex={0}
+                                  aria-expanded={gOpen}
+                                  onClick={() => !q && setExpanded((e) => ({ ...e, [gKey]: !e[gKey] }))}
+                                  onKeyDown={(e) => {
+                                    if (!q && (e.key === "Enter" || e.key === " ")) {
+                                      e.preventDefault();
+                                      setExpanded((x) => ({ ...x, [gKey]: !x[gKey] }));
+                                    }
+                                  }}
+                                  className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-white/60 cursor-pointer"
+                                >
+                                  <div className="min-w-0 flex items-start gap-2">
+                                    <ChevronRight size={15} className={`mt-0.5 shrink-0 text-slate-500 transition-transform duration-200 ${gOpen ? "rotate-90" : ""}`} />
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-semibold text-slate-800 break-words flex flex-wrap items-center gap-2">
+                                        {formatChem(g.name)}
+                                        <span className="text-[10px] font-bold text-indigo-700 bg-indigo-500/10 border border-indigo-400/30 px-2 py-0.5 rounded-full">
+                                          {g.items.length} models
+                                        </span>
+                                        {outCount > 0 && (
+                                          <span className="text-[10px] font-bold text-red-700 bg-red-500/10 border border-red-400/30 px-2 py-0.5 rounded-full">
+                                            {outCount} out of stock
+                                          </span>
+                                        )}
+                                        {lowCount > 0 && (
+                                          <span className="text-[10px] font-bold text-amber-800 bg-amber-400/20 border border-amber-400/40 px-2 py-0.5 rounded-full flex items-center gap-1">
+                                            <AlertTriangle size={10} /> {lowCount} low stock
+                                          </span>
+                                        )}
+                                      </p>
+                                      <p className="text-[11px] text-slate-500 mt-0.5">{gOpen ? "Tap a model below to highlight it" : "Click to see the models"}</p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {sameUnit ? (
+                                      <span className="text-sm font-bold tabular-nums whitespace-nowrap px-3 py-1 rounded-xl border text-slate-900 bg-white/70 border-white">
+                                        {fmtQty(gTotal)}
+                                        {g.items[0].unit && <span className="text-slate-500 font-semibold"> {formatUnit(g.items[0].unit)}</span>}
+                                      </span>
+                                    ) : (
+                                      <span className="text-[11px] font-semibold text-slate-500">Mixed units</span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setItemForm((f) => ({ ...f, categoryId: cat.id, name: g.name }));
+                                        itemFormRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+                                      }}
+                                      className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-500/10 transition-all cursor-pointer"
+                                      title="Add another model of this item"
+                                    >
+                                      <Plus size={15} />
+                                    </button>
+                                  </div>
+                                </div>
+                                {gOpen && <ul className="border-t border-indigo-100 pb-1.5">{g.items.map((it) => renderItemRow(it, true, g.items.some((x) => x.id === selectedModel) && it.id !== selectedModel))}</ul>}
+                              </li>
+                            );
+                          })}
                         </ul>
                         <Pager
                           page={page}
                           pageCount={pageCount}
-                          total={cat.items.length}
+                          total={groups.length}
                           pageSize={PAGE_SIZE}
                           onPage={(p) => setPages((prev) => ({ ...prev, [cat.id]: p }))}
                         />
