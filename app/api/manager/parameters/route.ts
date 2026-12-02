@@ -101,6 +101,11 @@ export async function PUT(request: Request) {
         await tx.tankParameterConfig.updateMany({ where: { parameterName: oldMatch }, data: { parameterName: newName } });
         await tx.parameterChemicalDosage.updateMany({ where: { parameterName: oldMatch }, data: { parameterName: newName } });
       }
+      // The unit lives ONLY here (Test Management) -> push it to every tank / unit assignment
+      await tx.tankParameterConfig.updateMany({
+        where: { parameterName: { equals: newName, mode: "insensitive" as const } },
+        data: { unit: result.unit },
+      });
       return result;
     });
 

@@ -11,7 +11,7 @@ const glass =
 const glassField =
   "w-full px-3.5 py-2.5 rounded-2xl border border-white/70 bg-white/60 backdrop-blur-xl text-sm font-medium text-slate-800 placeholder:text-slate-400 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500/60";
 
-const DEFAULT_UNIT = "mg/L";
+const DEFAULT_UNIT = ""; // units come only from Test Management (parameter catalog)
 
 // Min is either ">=" (value included) or ">" (value NOT included). Max is "<=" or "<".
 type MinOp = ">=" | ">";
@@ -632,7 +632,7 @@ export default function ManagerTankRangesPage() {
       updated[index] = {
         ...updated[index],
         parameterName: value,
-        unit: found?.unit ? found.unit : updated[index].unit,
+        unit: found?.unit || "",
       };
       return updated;
     });
@@ -672,7 +672,6 @@ export default function ManagerTankRangesPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             id: editingId,
-            unit: editUnit,
             standardMin: editMin,
             standardMax: editMax,
             rangeText: storedRangeText(editMin, editMax, editMinOp, editMaxOp, editRangeText, editParamName),
@@ -713,7 +712,6 @@ export default function ManagerTankRangesPage() {
         const payload = filledRows.map(({ r }) => ({
           typeId: selectedTypeId,
           parameterName: r.parameterName.trim(),
-          unit: r.unit,
           standardMin: r.standardMin,
           standardMax: r.standardMax,
           rangeText: storedRangeText(r.standardMin, r.standardMax, r.minOp, r.maxOp, r.rangeText, r.parameterName.trim()),
@@ -1089,13 +1087,11 @@ export default function ManagerTankRangesPage() {
                       <label className="text-xs font-semibold text-slate-700">Unit</label>
                       <input
                         type="text"
-                        value={editUnit}
-                        onChange={(e) => setEditUnit(e.target.value)}
-                        className={glassField}
+                        value={editUnit ? formatChem(editUnit, "unit") : "No unit"}
+                        readOnly
+                        title="The unit is managed in Test Management and can't be changed here."
+                        className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-300/80 bg-slate-100/70 text-sm font-bold text-slate-600 cursor-not-allowed"
                       />
-                      {formatChem(editUnit, "unit") !== editUnit && (
-                        <p className="text-[11px] text-slate-500">Shows as: <span className="font-bold text-blue-700">{formatChem(editUnit, "unit")}</span></p>
-                      )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-3">
@@ -1304,14 +1300,11 @@ export default function ManagerTankRangesPage() {
                                       <label className="text-[11px] font-semibold text-slate-600">Unit</label>
                                       <input
                                         type="text"
-                                        placeholder="mg/L"
-                                        value={row.unit}
-                                        onChange={(e) => handleRowChange(index, "unit", e.target.value)}
-                                        className={glassField}
+                                        value={row.unit ? formatChem(row.unit, "unit") : "No unit"}
+                                        readOnly
+                                        title="The unit is managed in Test Management and can't be changed here."
+                                        className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-300/80 bg-slate-100/70 text-sm font-bold text-slate-600 cursor-not-allowed"
                                       />
-                                      {formatChem(row.unit, "unit") !== row.unit && (
-                                        <p className="text-[11px] text-slate-500">Shows as: <span className="font-bold text-blue-700">{formatChem(row.unit, "unit")}</span></p>
-                                      )}
                                     </div>
 
                                     <div className="sm:col-span-2 space-y-1">

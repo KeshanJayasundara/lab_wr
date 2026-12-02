@@ -59,7 +59,7 @@ export async function POST(request: Request) {
     const createdRecords = [];
 
     for (const item of items) {
-      const { typeId, parameterName, unit, standardMin, standardMax, rangeText } = item;
+      const { typeId, parameterName, standardMin, standardMax, rangeText } = item;
 
       if (!typeId || !parameterName || !parameterName.trim()) {
         return NextResponse.json({ success: false, error: "Tank/Unit and parameter name are required for all rows" }, { status: 400 });
@@ -67,6 +67,13 @@ export async function POST(request: Request) {
 
       const parsedMin = standardMin !== null && standardMin !== undefined && standardMin !== "" ? parseFloat(standardMin) : null;
       const parsedMax = standardMax !== null && standardMax !== undefined && standardMax !== "" ? parseFloat(standardMax) : null;
+
+      // The unit is never taken from the request: it always comes from the parameter catalog (Test Management)
+      const catalog = await prisma.testParameter.findFirst({
+        where: { name: { equals: parameterName.trim(), mode: "insensitive" } },
+        select: { unit: true },
+      });
+      const catalogUnit = catalog?.unit?.trim() || null;
 
       // Upsert to handle batch duplicates gracefully per tank & parameter
       const config = await prisma.tankParameterConfig.upsert({
@@ -77,7 +84,7 @@ export async function POST(request: Request) {
           },
         },
         update: {
-          unit: unit ? unit.trim() : null,
+          unit: catalogUnit,
           standardMin: parsedMin,
           standardMax: parsedMax,
           rangeText: rangeText ? rangeText.trim() : null,
@@ -85,7 +92,7 @@ export async function POST(request: Request) {
         create: {
           typeId,
           parameterName: parameterName.trim(),
-          unit: unit ? unit.trim() : null,
+          unit: catalogUnit,
           standardMin: parsedMin,
           standardMax: parsedMax,
           rangeText: rangeText ? rangeText.trim() : null,
@@ -108,7 +115,7 @@ export async function PUT(request: Request) {
 
   try {
     const body = await request.json();
-    const { id, unit, standardMin, standardMax, rangeText } = body;
+    const { id, standardMin, standardMax, rangeText } = body;
 
     if (!id) {
       return NextResponse.json({ success: false, error: "Configuration ID is required" }, { status: 400 });
@@ -117,7 +124,7 @@ export async function PUT(request: Request) {
     const updated = await prisma.tankParameterConfig.update({
       where: { id },
       data: {
-        unit: unit ? unit.trim() : null,
+        // unit is intentionally not editable here (managed in Test Management)
         standardMin: standardMin !== null && standardMin !== undefined && standardMin !== "" ? parseFloat(standardMin) : null,
         standardMax: standardMax !== null && standardMax !== undefined && standardMax !== "" ? parseFloat(standardMax) : null,
         rangeText: rangeText ? rangeText.trim() : null,
