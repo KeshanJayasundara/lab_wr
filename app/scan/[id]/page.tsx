@@ -1,9 +1,10 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { prisma } from "@/lib/prisma";
-import { equipmentCode, expiryState, expiryText, serialCode } from "@/lib/inventory";
+import { expiryState, expiryText, serialCode, isEquipmentCategory } from "@/lib/inventory";
+import { formatChem } from "@/lib/chemFormat";
 
-// Public page opened when a chemical batch QR code or an equipment QR code is scanned (any phone, any scanner app).
+// Public page opened when a chemical batch QR code is scanned (any phone, any scanner app).
 // Not inside /dashboard, so no login is needed. The QR holds the batch's random id (UUID, cannot be guessed),
 // and this page reads the CURRENT data from the database, so the status is always up to date.
 // Only the chemical name, expiry date, serial code and expiry status are shown (never quantities or anything else).
@@ -24,18 +25,21 @@ const formatDate = (d: Date) =>
 async function loadBatch(id: string) {
   if (!UUID.test(id)) return { status: "notfound" as const };
   try {
+    // 1) a chemical batch QR code
     const batch = await prisma.inventoryBatch.findUnique({
       where: { id },
       select: { serialNo: true, expiryDate: true, item: { select: { name: true } } },
     });
-    if (batch) return { status: "ok" as const, batch };
+    if (batch) return { status: "ok" as const, kind: "chemical" as const, batch };
 
-    // Not a batch: maybe an equipment item (only items of an "Equipment" category are shown here)
-    const equipment = await prisma.inventoryStockItem.findFirst({
-      where: { id, category: { name: { contains: "equipment", mode: "insensitive" } } },
-      select: { id: true, name: true, model: true, category: { select: { name: true } } },
+    // 2) an equipment item QR code (name + model only, never quantities)
+    const item = await prisma.inventoryStockItem.findUnique({
+      where: { id },
+      select: { name: true, model: true, category: { select: { name: true } } },
     });
-    return equipment ? { status: "equipment" as const, equipment } : { status: "notfound" as const };
+    if (item && isEquipmentCategory(item.category.name)) return { status: "ok" as const, kind: "equipment" as const, item };
+
+    return { status: "notfound" as const };
   } catch {
     return { status: "error" as const };
   }
@@ -52,6 +56,32 @@ async function BatchDetails({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const result = await loadBatch(id);
 
+  if (result.status === "ok" && result.kind === "equipment") {
+    const { item } = result;
+    return (
+      <div className="p-6 space-y-5">
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Equipment</p>
+          <p className="text-3xl font-extrabold text-slate-900 break-words">{item.name}</p>
+        </div>
+
+        {item.model && (
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Model</p>
+            <p className="text-2xl font-bold text-slate-900 break-words">{item.model}</p>
+          </div>
+        )}
+
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Category</p>
+          <p className="inline-block mt-1 rounded-xl bg-blue-50 px-3 py-1 text-base font-bold tracking-wider text-blue-700">
+            {item.category.name}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (result.status === "ok") {
     const { batch } = result;
     const state = expiryState(batch.expiryDate);
@@ -60,7 +90,7 @@ async function BatchDetails({ params }: { params: Promise<{ id: string }> }) {
       <div className="p-6 space-y-5">
         <div>
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Chemical</p>
-          <p className="text-3xl font-extrabold text-slate-900 break-words">{batch.item.name}</p>
+          <p className="text-3xl font-extrabold text-slate-900 break-words">{formatChem(batch.item.name)}</p>
         </div>
 
         <div>
@@ -75,37 +105,6 @@ async function BatchDetails({ params }: { params: Promise<{ id: string }> }) {
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Serial code</p>
           <p className="inline-block mt-1 rounded-xl bg-blue-50 px-3 py-1 text-base font-bold tracking-wider text-blue-700">
             {serialCode(batch.serialNo)}
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (result.status === "equipment") {
-    const { equipment } = result;
-    return (
-      <div className="p-6 space-y-5">
-        <div>
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Equipment</p>
-          <p className="text-3xl font-extrabold text-slate-900 break-words">{equipment.name}</p>
-        </div>
-
-        {equipment.model && (
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Model</p>
-            <p className="text-2xl font-bold text-slate-900 break-words">{equipment.model}</p>
-          </div>
-        )}
-
-        <div>
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Category</p>
-          <p className="text-base font-semibold text-slate-800">{equipment.category.name}</p>
-        </div>
-
-        <div>
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Equipment code</p>
-          <p className="inline-block mt-1 rounded-xl bg-blue-50 px-3 py-1 text-base font-bold tracking-wider text-blue-700">
-            {equipmentCode(equipment.id)}
           </p>
         </div>
       </div>
