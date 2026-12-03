@@ -26,7 +26,7 @@ type Constant = { key: string; label: string; value: number; unit?: string; help
 type Standard = { key: string; label: string; col: number; value: number };
 type Cfg = {
   hideEmptyRows: boolean; dateOffsetDays: number;
-  blocks: { key: string; title: string }[]; rows: RowCfg[]; constants: Constant[]; standards: Standard[];
+  blocks: { key: string; title: string; locPattern: string }[]; rows: RowCfg[]; constants: Constant[]; standards: Standard[];
 };
 type Version = { id: string; version: number; effectiveFrom: string; note: string | null; createdBy: string | null; createdAt: string };
 type Detail = {
@@ -363,6 +363,13 @@ export default function ManageReportFormatsPage() {
     }
   };
 
+  // an added row is listed inside the group of its tank; only units without a group of their own stay under "Additional parameters"
+  const groupOf = (r: RowCfg) => {
+    if (!r.custom || !r.locLabel) return r.block;
+    const own = cfg?.blocks.find((b) => new RegExp(b.locPattern, "i").test(r.locLabel!))?.key;
+    return own ?? (/sludge/i.test(r.locLabel) ? "sludge" : "custom");
+  };
+
   const rowsByBlock = useMemo(() => {
     const q = rowQuery.trim().toLowerCase();
     const m = new Map<string, RowCfg[]>();
@@ -371,12 +378,15 @@ export default function ManageReportFormatsPage() {
       if (filter === "unlinked" && !(needsLink(r) && !r.parameterId)) continue;
       if (q) {
         const p = r.parameterId ? paramById.get(r.parameterId) : undefined;
-        const hay = `${displayLabel(r)} ${r.templateLabel} ${p?.name ?? ""} ${BLOCK_TITLES[r.block] ?? ""} ${r.locLabel ?? ""}`.toLowerCase();
+        const hay = `${displayLabel(r)} ${r.templateLabel} ${p?.name ?? ""} ${BLOCK_TITLES[groupOf(r)] ?? ""} ${r.locLabel ?? ""}`.toLowerCase();
         if (!hay.includes(q)) continue;
       }
-      m.set(r.block, [...(m.get(r.block) ?? []), r]);
+      const g = groupOf(r);
+      m.set(g, [...(m.get(g) ?? []), r]);
     }
-    return BLOCK_ORDER.filter((b) => m.has(b)).map((b) => ({ block: b, rows: b === "custom" ? m.get(b)! : [...m.get(b)!].sort((a, c) => a.row - c.row) }));
+    // template rows in sheet order, then the added rows (the same order as in the downloaded report)
+    const order = (a: RowCfg, c: RowCfg) => Number(!!a.custom) - Number(!!c.custom) || (a.custom ? 0 : a.row - c.row);
+    return BLOCK_ORDER.filter((b) => m.has(b)).map((b) => ({ block: b, rows: [...m.get(b)!].sort(order) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cfg, filter, rowQuery, rowIssue, paramById]);
 
@@ -670,7 +680,7 @@ export default function ManageReportFormatsPage() {
                         <td colSpan={8 + (showDays ? DAYS.length : 0)} className={`${tdCell} px-2 py-2`}>
                           <div className="flex flex-wrap items-center gap-3 sticky left-[140px] w-fit max-w-[80vw]">
                             <button type="button" className={btnPrimary} onClick={openAdd}><Plus size={14} /> Add parameter</button>
-                            <span className="text-[11px] text-slate-500">Want one more parameter in the report? It prints in an &quot;Additional parameters&quot; table under the charts. Existing rows never move.</span>
+                            <span className="text-[11px] text-slate-500">Want one more parameter in the report? It prints inside the block of its test unit. Parameters assigned to a unit are added automatically.</span>
                           </div>
                         </td>
                       </tr>
@@ -781,7 +791,7 @@ export default function ManageReportFormatsPage() {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h2 id="add-title" className="text-base font-bold text-slate-800">Add a parameter to the report</h2>
-                    <p className="text-xs text-slate-500 mt-0.5">It will be printed in the &quot;Additional parameters&quot; table.</p>
+                    <p className="text-xs text-slate-500 mt-0.5">It will be printed inside the block of the chosen test unit.</p>
                   </div>
                   <button type="button" onClick={closeAdd} aria-label="Close" className="p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer"><X size={16} /></button>
                 </div>

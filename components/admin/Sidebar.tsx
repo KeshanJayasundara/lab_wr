@@ -47,11 +47,11 @@ export function Sidebar({ sidebarOpen, setSidebarOpen }: SidebarProps) {
       {/* Floating glass sidebar for Desktop & Mobile */}
       <aside
         className={`
-          fixed inset-y-3 left-3 z-50 w-64 rounded-3xl flex flex-col overflow-hidden flex-shrink-0
+          fixed inset-y-3 left-3 z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-3xl flex flex-col overflow-hidden flex-shrink-0
           bg-white/40 backdrop-blur-2xl border border-white/60 ring-1 ring-inset ring-white/40
           shadow-[0_8px_32px_rgba(15,23,42,0.12)]
           transition-transform duration-300 ease-in-out
-          lg:static lg:m-3 lg:h-[calc(100vh-1.5rem)] lg:translate-x-0
+          lg:static lg:m-3 lg:translate-x-0
           ${sidebarOpen ? "translate-x-0" : "-translate-x-[110%]"}
         `}
       >
@@ -84,7 +84,7 @@ export function Sidebar({ sidebarOpen, setSidebarOpen }: SidebarProps) {
         </div>
 
         {/* Navigation Links */}
-        <nav className="flex-1 px-3 py-5 space-y-1.5 overflow-y-auto">
+        <nav className="flex-1 min-h-0 overscroll-contain px-3 py-5 space-y-1.5 overflow-y-auto">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = pathname === item.href;

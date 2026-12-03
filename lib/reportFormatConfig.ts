@@ -49,6 +49,8 @@ export type RowCfg = {
   hidden?: boolean;
   /** row added by the manager (printed in the "Additional parameters" block below the charts) */
   custom?: boolean;
+  /** custom row that was added automatically because a new parameter was assigned to a test unit */
+  auto?: boolean;
   /** the manager chose "Not linked" on purpose: automatic linking must leave this row alone */
   noAutoLink?: boolean;
   /** custom rows only: Test Unit name the parameter is read from (e.g. "Balance Tank") */
@@ -70,6 +72,8 @@ export type FormatConfig = {
   disinfectionDateRow: number;
   blocks: BlockCfg[];
   rows: RowCfg[];
+  /** "Test unit|parameterId" pairs the manager deleted on purpose: automatic adding must not bring them back */
+  autoSkip?: string[];
   constants: ConstantCfg[];
   standards: StandardCfg[];
 };

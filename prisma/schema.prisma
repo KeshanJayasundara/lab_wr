@@ -175,6 +175,13 @@ model ParameterChemicalDosage {
   @@unique([typeId, parameterName, chemicalId])
 }
 
+// Private-sample quotation reference numbers, e.g. "2027/NW/WR/001".
+// One row per year; lastNo goes up by 1 for every quotation PDF. A new year starts again at 1.
+model QuotationCounter {
+  year   Int @id
+  lastNo Int @default(0)
+}
+
 model FacilityProfile {
   id             String   @id @default("singleton")
   region         String

@@ -78,12 +78,21 @@ export async function GET(request: Request) {
     // report format (rows / labels / constants / standards) that was in force for this month
     const resolve = await makeResolver();
 
+    // every parameter assigned to a unit gets a report row, even when it has no result yet
+    const configs = await prisma.tankParameterConfig.findMany({
+      where: categoryId !== "all" ? { type: { categoryId } } : {},
+      include: { type: { select: { name: true, categoryId: true } } },
+      orderBy: { createdAt: "asc" },
+    });
+    const assignedOf = (catId: string) =>
+      configs.filter((c) => c.type.categoryId === catId).map((c) => ({ tank: c.type.name, parameter: c.parameterName, unit: c.unit }));
+
     const safe = (t: string) => t.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "Category";
 
     // one category -> plain Excel file
     if (categoryId !== "all") {
-      const only = [...byCat.values()][0];
-      const buffer = await buildDailyReport(only.recs, [ym], { resolve });
+      const [onlyId, only] = [...byCat.entries()][0];
+      const buffer = await buildDailyReport(only.recs, [ym], { resolve, assigned: assignedOf(onlyId) });
       return new NextResponse(new Uint8Array(buffer), {
         status: 200,
         headers: {
@@ -97,8 +106,8 @@ export async function GET(request: Request) {
     // all categories -> zip of Excel files
     const zip = new JSZip();
     const used = new Set<string>();
-    for (const { name, recs } of byCat.values()) {
-      const buffer = await buildDailyReport(recs, [ym], { resolve });
+    for (const [catId, { name, recs }] of byCat) {
+      const buffer = await buildDailyReport(recs, [ym], { resolve, assigned: assignedOf(catId) });
       let file = `Daily_testing_records_${safe(name)}_${label}.xlsx`;
       for (let i = 2; used.has(file); i++) file = `Daily_testing_records_${safe(name)}_${i}_${label}.xlsx`;
       used.add(file);

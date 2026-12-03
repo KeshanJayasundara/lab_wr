@@ -70,8 +70,8 @@ export default function PlantOperatorLayout({
 
   return (
     // Colourful backdrop for the glass to blur
-    <div className="relative isolate h-screen flex overflow-hidden bg-gradient-to-br from-sky-100 via-indigo-100 to-fuchsia-100">
-      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
+    <div className="fixed inset-0 isolate flex overflow-clip bg-gradient-to-br from-sky-100 via-indigo-100 to-fuchsia-100">
+      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-clip">
         <div className="absolute -top-24 -left-16 h-96 w-96 rounded-full bg-blue-400/40 blur-3xl" />
         <div className="absolute top-1/3 -right-24 h-[28rem] w-[28rem] rounded-full bg-fuchsia-400/30 blur-3xl" />
         <div className="absolute -bottom-28 left-1/3 h-96 w-96 rounded-full bg-cyan-300/40 blur-3xl" />
@@ -88,11 +88,11 @@ export default function PlantOperatorLayout({
       {/* Floating glass sidebar */}
       <aside
         className={`
-          fixed inset-y-3 left-3 z-50 w-64 rounded-3xl flex flex-col overflow-hidden flex-shrink-0
+          fixed inset-y-3 left-3 z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-3xl flex flex-col overflow-hidden flex-shrink-0
           bg-white/40 backdrop-blur-2xl border border-white/60 ring-1 ring-inset ring-white/40
           shadow-[0_8px_32px_rgba(15,23,42,0.12)]
           transition-transform duration-300 ease-in-out
-          lg:static lg:m-3 lg:h-[calc(100vh-1.5rem)] lg:translate-x-0
+          lg:static lg:m-3 lg:translate-x-0
           ${sidebarOpen ? "translate-x-0" : "-translate-x-[110%]"}
         `}
       >
@@ -130,7 +130,7 @@ export default function PlantOperatorLayout({
         </div>
 
         {/* Navigation Links */}
-        <nav className="flex-1 px-3 py-5 space-y-1.5 overflow-y-auto">
+        <nav className="flex-1 min-h-0 overscroll-contain px-3 py-5 space-y-1.5 overflow-y-auto">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = pathname === item.href;
@@ -168,10 +168,10 @@ export default function PlantOperatorLayout({
       </aside>
 
       {/* Main Content Area Wrapper (Scrollable independently) */}
-      <div className="flex-1 flex flex-col h-screen overflow-hidden min-w-0">
+      <div className="flex-1 flex flex-col h-full min-h-0 overflow-clip min-w-0">
         {/* Glass header */}
-        <header className="h-16 mx-3 mt-3 lg:ml-0 rounded-2xl bg-white/40 backdrop-blur-2xl border border-white/60 ring-1 ring-inset ring-white/40 shadow-[0_8px_32px_rgba(15,23,42,0.08)] flex items-center justify-between px-4 sm:px-6 sticky top-0 z-30 flex-shrink-0">
-          <div className="flex items-center gap-4 min-w-0">
+        <header className="h-16 mx-3 mt-3 lg:ml-0 rounded-2xl bg-white/40 backdrop-blur-2xl border border-white/60 ring-1 ring-inset ring-white/40 shadow-[0_8px_32px_rgba(15,23,42,0.08)] flex items-center justify-between gap-2 px-3 sm:px-6 relative z-30 flex-shrink-0">
+          <div className="flex items-center gap-2 sm:gap-4 min-w-0">
             <button
               onClick={() => setSidebarOpen(true)}
               className="lg:hidden text-slate-600 hover:text-slate-900 p-1 rounded-lg hover:bg-white/60 cursor-pointer transition-all"
@@ -183,13 +183,13 @@ export default function PlantOperatorLayout({
             </h2>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 sm:gap-4 flex-shrink-0">
             {/* Plant Operator Profile Pill (click to edit profile) */}
             <button
               type="button"
               onClick={() => setProfileOpen(true)}
               title="Edit profile"
-              className="flex items-center gap-3 pl-3 border-l border-white/60 cursor-pointer rounded-xl py-1 pr-2 transition-all hover:bg-white/60"
+              className="flex items-center gap-3 pl-2 sm:pl-3 border-l border-white/60 cursor-pointer rounded-xl py-1 pr-2 transition-all hover:bg-white/60"
             >
               <div className="w-9 h-9 bg-gradient-to-br from-emerald-400 to-teal-600 text-white rounded-full flex items-center justify-center font-bold text-sm shadow-md shadow-emerald-500/30 ring-1 ring-inset ring-white/40">
                 {initials}
@@ -214,7 +214,7 @@ export default function PlantOperatorLayout({
         </header>
 
         {/* Scrollable Page Content */}
-        <main className="flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable] p-3 sm:p-6 bg-transparent">
+        <main className="flex-1 min-h-0 min-w-0 overscroll-contain overflow-y-auto [scrollbar-gutter:stable] p-3 sm:p-6 bg-transparent">
           {children}
         </main>
       </div>

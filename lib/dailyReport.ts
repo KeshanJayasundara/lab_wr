@@ -6,6 +6,7 @@ import { formatChem } from "./chemFormat";
 import {
   DEFAULT_FORMAT, FormatConfig, RowCfg, autoLabel, resolveFormula,
 } from "./reportFormatConfig";
+import { relocateRows, RowMove } from "./sheetRows";
 
 /**
  * Builds the "Daily Wastewater quality" workbook in the exact layout of
@@ -30,6 +31,9 @@ export type ReportRecord = {
 
 export type ReportMonth = { year: number; month: number }; // month = 1..12
 
+/** a parameter the manager assigned to a test unit: it gets a report row even before it has any result */
+export type AssignedParam = { tank: string; parameter: string; unit?: string | null };
+
 const TEMPLATE_PATH = path.join(process.cwd(), "templates", "daily_testing_format.xlsx");
 const TEMPLATE_SHEET = "Formate";
 const COL_FIRST_DAY = 4; // column D
@@ -47,6 +51,15 @@ export type Block = { loc: RegExp; timeRow?: number; rows: RowSpec[] };
 /** parameters known to Test Management: id -> name / unit (so a row follows a rename) */
 export type ParamMap = Map<string, { name: string; unit?: string | null }>;
 
+/** exact = rows created automatically: they only take the parameter with exactly that name */
+export type CustomMatch = { row: number; keys: string[]; loc: RegExp; idx?: 1 | 2; exact?: string };
+
+/** whole name, including the text in brackets: "Nitrogen (Organic)" and "Nitrogen (Total)" stay different */
+const exactKey = (s: string) => normName(s.replace(/[()]/g, " ")) || s.trim().toLowerCase();
+
+/** units that hold two tanks under one name (the technician picks Tank 1 / 2) */
+const hasTwoTanks = (tank: string) => /sediment|aerat/i.test(tank) && !tankFromUnitName(tank);
+
 /** a report format ready to be used by the sheet builder */
 export type ResolvedFormat = {
   cfg: FormatConfig;
@@ -54,8 +67,10 @@ export type ResolvedFormat = {
   blocks: Block[];
   sludgeRow: number;
   flowRow: number;
-  /** "Additional parameters" rows of the month being built (worksheet rows are set per month by fillMonthSheet) */
-  customs?: { row: number; keys: string[]; loc: RegExp }[];
+  /** additional rows of the month being built (worksheet rows are set per month by fillMonthSheet) */
+  customs?: CustomMatch[];
+  /** parameters assigned to test units, loaded with the format (used when the caller passes no list) */
+  unitParams?: { unit: string; parameter: string; category: string; createdAt: Date }[];
 };
 
 const rowKeys = (r: RowCfg, params?: ParamMap): string[] => {
@@ -96,7 +111,8 @@ export function findRow(rec: ReportRecord, fmt: ResolvedFormat = DEFAULT_RESOLVE
   const shorts = shortKeys(rec.parameter);
 
   const hasShort = (keys: string[]) => shorts.length > 0 && shorts.some((k) => keys.includes(k));
-  const customs = (fmt.customs ?? []).filter((c) => c.loc.test(tankName));
+  const customs = (fmt.customs ?? []).filter((c) => c.loc.test(tankName) && (!c.idx || c.idx === (idx ?? 1)));
+  for (const c of customs) if (c.exact && c.exact === exactKey(rec.parameter)) return c.row;
   const own = fmt.blocks.find((b) => b.loc.test(tankName));
   const plain = own ? own.rows.filter((sp) => !sp.idx) : [];
 
@@ -109,6 +125,12 @@ export function findRow(rec: ReportRecord, fmt: ResolvedFormat = DEFAULT_RESOLVE
 
   if (/flow/.test(full)) return fmt.flowRow;
 
+  // the template's anoxic rows are "ORP - Tank 01 / 02"
+  if (own && /anoxic/i.test(tankName) && [base, ...shorts].some((k) => k === "orp" || k === "oxidationreductionpotential")) {
+    const orp = fmt.cfg.rows.find((r) => r.id === `anx.t${idx ?? 1}`);
+    if (orp) return orp.row;
+  }
+
   for (const block of fmt.blocks) {
     if (!block.loc.test(tankName)) continue;
     for (const spec of block.rows) {
@@ -120,8 +142,27 @@ export function findRow(rec: ReportRecord, fmt: ResolvedFormat = DEFAULT_RESOLVE
     }
     return null;
   }
-  if (/sludge/i.test(tankName)) return fmt.sludgeRow;
+  // the sludge tank row is TSS only; its other parameters get rows of their own
+  if (/sludge/i.test(tankName) && [full, base, ...shorts].some((k) => /tss|suspendedsolids/.test(k))) return fmt.sludgeRow;
   return null;
+}
+
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** how an additional row of the format recognises its results */
+function customMatchOf(r: RowCfg, params?: ParamMap): Omit<CustomMatch, "row" | "idx"> {
+  const unit = escapeRe(r.locLabel || "\u0000");
+  const p = r.parameterId ? params?.get(r.parameterId) : undefined;
+  // automatically added rows take exactly their own unit + parameter ("COD (Filtered)" must not take "COD")
+  if (r.auto && p) return { keys: [], loc: new RegExp(`^${unit}$`, "i"), exact: exactKey(p.name) };
+  return { keys: rowKeys(r, params), loc: new RegExp(unit, "i") };
+}
+
+/** does the report already have a row for this parameter of this test unit? */
+export function hasReportRow(cfg: FormatConfig, params: ParamMap, unit: string, parameter: string): boolean {
+  const fmt = resolveFormat(cfg, params);
+  const customs = cfg.rows.filter((r) => r.custom).map((r, k) => ({ ...customMatchOf(r, params), row: 1000 + k }));
+  return findRow({ parameter, value: 0, createdAt: new Date(0), type: { name: unit } }, { ...fmt, customs }) !== null;
 }
 
 // ---------- small helpers ----------
@@ -141,37 +182,111 @@ export function monthRangeUtc({ year, month }: ReportMonth) {
 }
 
 // ---------- sheet builder ----------
-function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportRecord[], unmapped: any[], fmt0: ResolvedFormat) {
-  // "Additional parameters": rows added in the editor sit below the charts, so no built-in row ever moves.
-  // template charts end ~row N+86, the block starts 4 rows after that
+function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportRecord[], unmapped: any[], fmt0: ResolvedFormat, assigned: AssignedParam[]) {
+  // Additional rows (added in the editor, or automatically below) are first written far below the sheet.
+  // At the end they are moved into the block of their tank; rows of other units stay in "Additional parameters".
   const N0 = new Date(Date.UTC(ym.year, ym.month, 0)).getUTCDate();
-  const customBase = 70 + N0 + 20; // header row of the block
-  const customCfg = fmt0.cfg.rows.filter((r) => r.custom);
-  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const customsOf = (list: RowCfg[]) => list.map((r, k) => ({ row: customBase + 1 + k, keys: rowKeys(r, fmt0.params), loc: new RegExp(esc(r.locLabel || "\u0000"), "i") }));
+  const customBase = 70 + N0 + 20; // header row of the "Additional parameters" block (template charts end above it)
+  const parkBase = 1000;
 
-  // an extra colour that has no row yet (e.g. "Color (Green - 550)" tested in the Disinfection Tank) gets its own row
-  // in the "Additional parameters" block automatically, so it is never lost from the report
-  const monthKey0 = `${ym.year}-${String(ym.month).padStart(2, "0")}`;
-  const autoRows: RowCfg[] = [];
-  for (const rec of records) {
-    if (!/colou?r/i.test(rec.parameter) || !/disinfect/i.test(rec.type?.name ?? "")) continue;
-    if (!dayKey(colombo(rec.createdAt)).startsWith(monthKey0)) continue;
-    if (findRow(rec, { ...fmt0, customs: customsOf([...customCfg, ...autoRows]) })) continue;
-    const sk = shortKeys(rec.parameter);
-    const keys = sk.length ? sk : [normName(rec.parameter)];
-    autoRows.push({
-      id: `auto.${keys[0]}`, row: 0, block: "custom", templateLabel: rec.parameter, labelCell: "B", label: rec.parameter,
-      parameterId: null, keys, custom: true, locLabel: rec.type?.name ?? "Disinfection Tank",
-    });
-  }
-  customCfg.push(...autoRows);
-  const customRowNo = new Map(customCfg.map((r, k) => [r.id, customBase + 1 + k]));
-  const cfg: FormatConfig = {
-    ...fmt0.cfg,
-    rows: [...fmt0.cfg.rows.map((r) => (r.custom ? { ...r, row: customRowNo.get(r.id)! } : r)), ...autoRows.map((r) => ({ ...r, row: customRowNo.get(r.id)! }))],
+  const blockOfTank = (tank: string) =>
+    fmt0.cfg.blocks.find((b) => new RegExp(b.locPattern, "i").test(tank))?.key ?? (/sludge/i.test(tank) ? "sludge" : null);
+
+  type Extra = { cfg: RowCfg; match: Omit<CustomMatch, "row"> };
+  const extras: Extra[] = [];
+  /** one row, or two (Tank 1 / Tank 2) for a unit with two tanks */
+  const addExtra = (r: RowCfg, match: Omit<CustomMatch, "row" | "idx">) => {
+    if (hasTwoTanks(r.locLabel ?? "")) for (const idx of [1, 2] as const) extras.push({ cfg: { ...r, id: `${r.id}.${idx}`, idx }, match: { ...match, idx } });
+    else extras.push({ cfg: r, match });
   };
-  const fmt: ResolvedFormat = { ...fmt0, cfg, customs: customsOf(customCfg) };
+  // rows added by the manager in "Manage Report Formats"
+  for (const r of fmt0.cfg.rows.filter((x) => x.custom)) {
+    addExtra(r, customMatchOf(r, fmt0.params));
+  }
+  const parked = () => extras.map((e, k) => ({ ...e.match, row: parkBase + k }));
+  const rowFor = (tank: string, parameter: string, tankNo?: number | null) =>
+    findRow({ parameter, value: 0, createdAt: new Date(0), tankNo, type: { name: tank } }, { ...fmt0, customs: parked() });
+
+  let autoNo = 0;
+  const addAuto = (tank: string, parameter: string, unit?: string | null) => {
+    const blockKey = blockOfTank(tank);
+    addExtra(
+      {
+        id: `auto.${++autoNo}`, row: 0, block: "custom", templateLabel: parameter, labelCell: "B",
+        label: autoLabel(parameter, unit), parameterId: null, keys: [], custom: true, locLabel: tank,
+      },
+      { keys: [], loc: new RegExp(`^${escapeRe(tank)}$`, "i"), exact: exactKey(parameter) },
+    );
+  };
+
+  // 0a) every parameter assigned to a unit gets a row, even when it has no result yet
+  const taken = new Map<number, AssignedParam[]>(); // built-in row -> assigned parameters that would read it
+  // rows the manager deleted on purpose are not brought back as empty rows (results still get a row in 0b)
+  const skipped = new Set(
+    (fmt0.cfg.autoSkip ?? []).map((x) => {
+      const cut = x.lastIndexOf("|");
+      return `${x.slice(0, cut)}|${exactKey(fmt0.params.get(x.slice(cut + 1))?.name ?? "")}`;
+    }),
+  );
+  const wanted = assigned.filter((a) => !skipped.has(`${a.tank}|${exactKey(a.parameter)}`));
+  for (const a of wanted) {
+    const row = rowFor(a.tank, a.parameter);
+    if (!row) addAuto(a.tank, a.parameter, a.unit);
+    else if (row < parkBase && row !== fmt0.flowRow) taken.set(row, [...(taken.get(row) ?? []), a]);
+  }
+  // two different parameters of ONE unit must not share a row (e.g. "COD" and "COD (Filtered)")
+  for (const [row, list] of taken) {
+    const cfgRow = fmt0.cfg.rows.find((r) => r.row === row && !r.custom);
+    const linked = cfgRow?.parameterId ? fmt0.params.get(cfgRow.parameterId)?.name : undefined;
+    for (const tank of new Set(list.map((a) => a.tank))) {
+      const same = list.filter((a) => a.tank === tank);
+      if (same.length < 2) continue;
+      const keep =
+        same.find((a) => linked && exactKey(a.parameter) === exactKey(linked)) ??
+        same.find((a) => cfgRow && expandKeys(cfgRow.keys).includes(exactKey(a.parameter))) ??
+        same[0];
+      for (const a of same) if (a !== keep && exactKey(a.parameter) !== exactKey(keep.parameter)) addAuto(a.tank, a.parameter, a.unit);
+    }
+  }
+  // 0b) results of parameters that are no longer assigned must not drop out of the report either
+  const monthKey0 = `${ym.year}-${String(ym.month).padStart(2, "0")}`;
+  for (const rec of records) {
+    const tank = rec.type?.name;
+    if (!tank || !dayKey(colombo(rec.createdAt)).startsWith(monthKey0)) continue;
+    if (!rowFor(tank, rec.parameter, rec.tankNo)) addAuto(tank, rec.parameter, rec.unit);
+  }
+
+  // where each additional row ends up
+  const anchorOf = (blockKey: string) =>
+    blockKey === "sludge" ? fmt0.sludgeRow : Math.max(...fmt0.cfg.rows.filter((r) => r.block === blockKey && !r.custom).map((r) => r.row));
+  const parkedRows = extras.map((e, k) => ({ ...e, row: parkBase + k, blockKey: blockOfTank(e.cfg.locLabel ?? "") }));
+  const inBlock = parkedRows.filter((e) => e.blockKey);
+  const loose = parkedRows.filter((e) => !e.blockKey).sort((a, b) => (a.cfg.locLabel ?? "").localeCompare(b.cfg.locLabel ?? ""));
+  const moves: RowMove[] = [
+    ...inBlock.map((e) => ({ from: e.row, after: anchorOf(e.blockKey!) })),
+    ...loose.map((e, k) => ({ from: e.row, to: customBase + 1 + k })),
+  ];
+
+  // The Location column already names the tank, so the parameter label does not repeat it.
+  // "Aeration Tank 02" shows its number in the Tank column, like the template rows do.
+  for (const e of parkedRows) {
+    const no = tankFromUnitName(e.cfg.locLabel);
+    if (!e.cfg.idx && no && ["anoxic", "aeration", "sediment"].includes(e.blockKey ?? "")) e.cfg = { ...e.cfg, idx: no };
+  }
+  // only when two different units of one block would print identical rows is the unit name added
+  const printed = (r: RowCfg) => {
+    const p = r.parameterId ? fmt0.params.get(r.parameterId) : undefined;
+    return r.label?.trim() || (p ? autoLabel(p.name, p.unit) : r.templateLabel);
+  };
+  const sameRow = (e: (typeof parkedRows)[number]) => `${e.blockKey}|${normName(printed(e.cfg).replace(/[()]/g, " "))}|${e.cfg.idx ?? 0}`;
+  const unitsOf = new Map<string, Set<string>>();
+  for (const e of inBlock) unitsOf.set(sameRow(e), (unitsOf.get(sameRow(e)) ?? new Set()).add(e.cfg.locLabel ?? ""));
+  const clashing = inBlock.filter((e) => unitsOf.get(sameRow(e))!.size > 1);
+  for (const e of clashing) e.cfg = { ...e.cfg, label: `${printed(e.cfg)} - ${e.cfg.locLabel}` };
+
+  const customCfg: RowCfg[] = parkedRows.map((e) => ({ ...e.cfg, row: e.row }));
+  const cfg: FormatConfig = { ...fmt0.cfg, rows: [...fmt0.cfg.rows.filter((r) => !r.custom), ...customCfg] };
+  const fmt: ResolvedFormat = { ...fmt0, cfg, customs: parked() };
   const EFFICIENCY = cfg.rows
     .filter((r) => r.eff)
     .map((r) => ({
@@ -358,10 +473,11 @@ function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportR
     cnt.numFmt = "0";
   }
 
-  // 5a) additional parameter rows (below the charts)
-  if (customCfg.length) {
+  // 5a) additional rows (written in the parking area, moved into place in step 7)
+  // each additional row takes the look (colour, font) of a normal row of its own tank block
+  const styleRowOf: Record<string, number> = { balance: 5, disinfection: 20, anoxic: 41, aeration: 46, sediment: 58, sludge: 61 };
+  if (loose.length) {
     const hdr = (c: number) => clone(ws.getCell(3, c).style);
-    const labelStyle = clone(ws.getCell(5, 2).style);
     ws.getCell(customBase, 1).value = "Additional parameters"; ws.getCell(customBase, 1).style = hdr(1);
     ws.getCell(customBase, 2).value = "Parameter"; ws.getCell(customBase, 2).style = hdr(2);
     ws.getCell(customBase, 3).style = hdr(3);
@@ -371,25 +487,30 @@ function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportR
       cell.value = new Date(Date.UTC(y, m - 1, d)); cell.style = clone(dayStyle[3]);
     });
     for (let k = 0; k < 4; k++) { const cell = ws.getCell(customBase, statCol + k); cell.value = statHeader[k]; cell.style = clone(statStyle[3][k]); }
-    for (const rc of customCfg) {
-      const r = customRowNo.get(rc.id)!;
-      ws.getCell(r, 1).value = rc.locLabel || ""; ws.getCell(r, 1).style = clone(labelStyle);
-      ws.getCell(r, 2).style = clone(labelStyle);
-      ws.getCell(r, 3).style = clone(ws.getCell(5, 3).style);
-      for (let i = 0; i < N; i++) {
-        const cell = ws.getCell(r, colOf(i));
-        cell.style = clone(dayStyle[5]);
-        const hit = cells.get(`${r}|${dayList[i]}`);
-        cell.value = hit ? hit.value : "-";
-        cell.alignment = { ...(cell.alignment || {}), horizontal: "center", vertical: "middle" };
-      }
-      for (let k = 0; k < 4; k++) ws.getCell(r, statCol + k).style = clone(statStyle[5][k]);
-      const rng = rangeOf(r);
-      ws.getCell(r, statCol).value = { formula: `IF(COUNT(${rng})=0,"",AVERAGE(${rng}))` } as any;
-      ws.getCell(r, statCol + 1).value = { formula: `IF(COUNT(${rng})=0,"",MIN(${rng}))` } as any;
-      ws.getCell(r, statCol + 2).value = { formula: `IF(COUNT(${rng})=0,"",MAX(${rng}))` } as any;
-      ws.getCell(r, statCol + 3).value = { formula: `COUNT(${rng})` } as any;
+  }
+  for (const rc of customCfg) {
+    const r = rc.row;
+    const like = styleRowOf[parkedRows[r - parkBase].blockKey ?? ""] ?? 5;
+    const labelStyle = clone(ws.getCell(like, 2).style);
+    labelStyle.alignment = { horizontal: "left", vertical: "middle", wrapText: true };
+    ws.getRow(r).height = (rc.label?.length ?? 0) > 34 ? 32 : 18;
+    ws.getCell(r, 1).value = rc.locLabel || ""; ws.getCell(r, 1).style = clone(labelStyle);
+    ws.getCell(r, 2).style = clone(labelStyle);
+    ws.getCell(r, 3).style = clone(ws.getCell(rc.idx ? 46 : like, rc.idx ? 3 : 2).style);
+    if (rc.idx) ws.getCell(r, 3).value = rc.idx;
+    for (let i = 0; i < N; i++) {
+      const cell = ws.getCell(r, colOf(i));
+      cell.style = clone(dayStyle[like]);
+      const hit = cells.get(`${r}|${dayList[i]}`);
+      cell.value = hit ? hit.value : "-";
+      cell.alignment = { ...(cell.alignment || {}), horizontal: "center", vertical: "middle" };
     }
+    for (let k = 0; k < 4; k++) ws.getCell(r, statCol + k).style = clone(statStyle[like][k]);
+    const rng = rangeOf(r);
+    ws.getCell(r, statCol).value = { formula: `IF(COUNT(${rng})=0,"",AVERAGE(${rng}))` } as any;
+    ws.getCell(r, statCol + 1).value = { formula: `IF(COUNT(${rng})=0,"",MIN(${rng}))` } as any;
+    ws.getCell(r, statCol + 2).value = { formula: `IF(COUNT(${rng})=0,"",MAX(${rng}))` } as any;
+    ws.getCell(r, statCol + 3).value = { formula: `COUNT(${rng})` } as any;
   }
 
   // 5b) row labels (Report label, or the linked parameter's current name + unit) and hidden rows
@@ -423,17 +544,42 @@ function fillMonthSheet(ws: ExcelJS.Worksheet, ym: ReportMonth, records: ReportR
     }
   }
 
+  // 7) move the additional rows into their tank blocks (everything below shifts down)
+  const mapRow = relocateRows(ws, moves, Math.max(statCol + 3, 48));
+  for (const e of parkedRows) {
+    const r = mapRow(e.row);
+    if (!e.cfg.idx) ws.mergeCells(r, 2, r, 3);
+  }
+  // column A: stretch the tank's location cell over its new rows
+  const groups = new Map<string, number[]>();
+  for (const e of parkedRows) {
+    const key = e.blockKey ? `b:${e.blockKey}` : `u:${e.cfg.locLabel}`;
+    groups.set(key, [...(groups.get(key) ?? []), mapRow(e.row)]);
+  }
+  for (const [key, rows] of groups) {
+    let top = Math.min(...rows);
+    const bottom = Math.max(...rows);
+    if (key.startsWith("b:")) top = mapRow(anchorOf(key.slice(2)));
+    const master = ws.getCell(top, 1).master;
+    const start = Number(master.row);
+    const style = clone(master.style);
+    if (master.isMerged) ws.unMergeCells(master.address);
+    if (bottom > start) ws.mergeCells(start, 1, bottom, 1);
+    for (let r = start; r <= bottom; r++) ws.getCell(r, 1).style = clone(style);
+  }
+
+  const offset = inBlock.length; // rows inserted above the chart-data table and the charts
   // hide the #N/A helper values in the chart-data tables
   ws.addConditionalFormatting({
-    ref: `C71:AV${70 + N}`,
-    rules: [{ type: "expression", formulae: ["ISNA(C71)"], priority: 1, style: { font: { color: { argb: "FFFFFFFF" } } } } as any],
+    ref: `C${71 + offset}:AV${70 + N + offset}`,
+    rules: [{ type: "expression", formulae: [`ISNA(C${71 + offset})`], priority: 1, style: { font: { color: { argb: "FFFFFFFF" } } } } as any],
   });
 
-  return { N, rangeEndRow: 70 + N };
+  return { N, offset };
 }
 
 // ---------- chart re-attachment (exceljs cannot copy charts, so we graft the template's) ----------
-async function graftCharts(buf: Buffer, tplBuf: Buffer, sheets: { name: string; N: number }[]) {
+async function graftCharts(buf: Buffer, tplBuf: Buffer, sheets: { name: string; N: number; offset: number }[]) {
   const tpl = await JSZip.loadAsync(tplBuf);
   const out = await JSZip.loadAsync(buf);
 
@@ -458,7 +604,7 @@ async function graftCharts(buf: Buffer, tplBuf: Buffer, sheets: { name: string; 
   let chartCounter = 0;
 
   for (let s = 0; s < sheets.length; s++) {
-    const { name, N } = sheets[s];
+    const { name, N, offset } = sheets[s];
     const sf = sheetFile(name);
     if (!sf) continue;
     const delta = N - TPL_DAYS;
@@ -474,7 +620,8 @@ async function graftCharts(buf: Buffer, tplBuf: Buffer, sheets: { name: string; 
       let x = tplCharts[t]
         .replace(/<c:(num|str)Cache>[\s\S]*?<\/c:\1Cache>/g, "")
         .replace(/Formate!/g, `'${name.replace(/'/g, "''")}'!`)
-        .replace(/(\$[A-Z]{1,3}\$)98\b/g, `$1${70 + N}`);
+        .replace(/(\$[A-Z]{1,3}\$)98\b/g, `$1${70 + N}`)
+        .replace(/(\$[A-Z]{1,3}\$)(\d+)/g, (_m, col, row) => `${col}${Number(row) >= 70 ? Number(row) + offset : row}`);
       out.file(`xl/charts/${newName}`, x);
       ct = ct.replace("</Types>", `<Override PartName="/xl/charts/${newName}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>`);
     }
@@ -484,7 +631,7 @@ async function graftCharts(buf: Buffer, tplBuf: Buffer, sheets: { name: string; 
     }
     drawingRels += `</Relationships>`;
 
-    const shifted = tplDrawing.replace(/<xdr:row>(\d+)<\/xdr:row>/g, (_, n) => `<xdr:row>${parseInt(n, 10) + delta}</xdr:row>`);
+    const shifted = tplDrawing.replace(/<xdr:row>(\d+)<\/xdr:row>/g, (_, n) => `<xdr:row>${parseInt(n, 10) + delta + offset}</xdr:row>`);
     out.file(`xl/drawings/${drawingName}`, shifted);
     out.file(`xl/drawings/_rels/${drawingName}.rels`, drawingRels);
     ct = ct.replace("</Types>", `<Override PartName="/xl/drawings/${drawingName}" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`);
@@ -511,6 +658,8 @@ async function graftCharts(buf: Buffer, tplBuf: Buffer, sheets: { name: string; 
 export type BuildOptions = {
   /** report format that applies to a month (default: the built-in layout) */
   resolve?: (ym: ReportMonth) => ResolvedFormat;
+  /** parameters assigned to the test units of this report */
+  assigned?: AssignedParam[];
 };
 
 export async function buildDailyReport(records: ReportRecord[], months: ReportMonth[], opts: BuildOptions = {}): Promise<Buffer> {
@@ -549,10 +698,11 @@ export async function buildDailyReport(records: ReportRecord[], months: ReportMo
   }
 
   const unmapped: any[] = [];
-  const sizes: { name: string; N: number }[] = [];
+  const sizes: { name: string; N: number; offset: number }[] = [];
   for (const m of made) {
-    const { N } = fillMonthSheet(m.ws, m.ym, records, unmapped, opts.resolve?.(m.ym) ?? DEFAULT_RESOLVED);
-    sizes.push({ name: m.name, N });
+    const fmt = opts.resolve?.(m.ym) ?? DEFAULT_RESOLVED;
+    const { N, offset } = fillMonthSheet(m.ws, m.ym, records, unmapped, fmt, opts.assigned ?? fmt.unitParams?.map((u) => ({ tank: u.unit, parameter: u.parameter })) ?? []);
+    sizes.push({ name: m.name, N, offset });
   }
 
   if (unmapped.length) {

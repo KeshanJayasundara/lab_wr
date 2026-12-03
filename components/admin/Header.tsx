@@ -59,8 +59,8 @@ export function Header({ setSidebarOpen }: HeaderProps) {
 
   return (
     <>
-    <header className="h-16 mx-3 mt-3 lg:ml-0 rounded-2xl bg-white/40 backdrop-blur-2xl border border-white/60 ring-1 ring-inset ring-white/40 shadow-[0_8px_32px_rgba(15,23,42,0.08)] flex items-center justify-between px-4 sm:px-6 sticky top-3 z-30">
-      <div className="flex items-center gap-4 min-w-0">
+    <header className="h-16 mx-3 mt-3 lg:ml-0 rounded-2xl bg-white/40 backdrop-blur-2xl border border-white/60 ring-1 ring-inset ring-white/40 shadow-[0_8px_32px_rgba(15,23,42,0.08)] flex items-center justify-between gap-2 px-3 sm:px-6 relative z-30 flex-shrink-0">
+      <div className="flex items-center gap-2 sm:gap-4 min-w-0">
         {/* Mobile Sidebar Toggle Button */}
         <button
           onClick={() => setSidebarOpen(true)}
@@ -74,7 +74,7 @@ export function Header({ setSidebarOpen }: HeaderProps) {
       </div>
 
       {/* Right Header Icons / Profile */}
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-2 sm:gap-4 flex-shrink-0">
         {/* Notification Bell with Badge linked to Notifications Center */}
         <Link
           href="/dashboard/admin/notifications"
@@ -90,7 +90,7 @@ export function Header({ setSidebarOpen }: HeaderProps) {
           type="button"
           onClick={() => setProfileOpen(true)}
           title="Edit profile"
-          className="flex items-center gap-3 pl-3 border-l border-white/60 cursor-pointer rounded-xl py-1 pr-2 transition-all hover:bg-white/60"
+          className="flex items-center gap-3 pl-2 sm:pl-3 border-l border-white/60 cursor-pointer rounded-xl py-1 pr-2 transition-all hover:bg-white/60"
         >
           <div className="w-9 h-9 bg-gradient-to-br from-sky-400 to-blue-600 text-white rounded-full flex items-center justify-center font-bold text-sm shadow-md shadow-blue-500/30 ring-1 ring-inset ring-white/40">
             {initials}
