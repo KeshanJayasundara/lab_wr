@@ -451,7 +451,7 @@ function ItemFields({
 
       {mode === "add" && chemical && (
         <div>
-          <ExpiryInput value={form.expiryDate} onChange={(v) => setForm((f) => ({ ...f, expiryDate: v }))} className={glassField} />
+          <ExpiryInput value={form.expiryDate} onChange={(v) => setForm({ ...form, expiryDate: v })} className={glassField} />
           <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
             Chemicals are stored in batches. Each expiry date gets its own serial code and QR code.
           </p>
