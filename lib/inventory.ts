@@ -4,6 +4,12 @@
 // Expiry dates are only tracked for the Chemical category ("Chemical", "Chemicals", "Lab Chemicals" ...)
 export const isChemicalCategory = (name: string) => /chemical/i.test(name);
 
+// Equipment category ("Equipment", "Lab Equipment" ...): every item in it gets its own QR code
+export const isEquipmentCategory = (name: string) => /equipment/i.test(name);
+
+// Short printable code of an equipment item, taken from its id: "EQP-3F9A1C"
+export const equipmentCode = (id: string) => `EQP-${id.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+
 // A batch is "expiring soon" when it expires within this many days
 export const EXPIRY_WARN_DAYS = 7;
 

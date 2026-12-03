@@ -28,14 +28,15 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatChem, formatUnit } from "@/lib/chemFormat";
-import { isChemicalCategory, serialCode, expiryState, expiryText, formatDateOnly, EXPIRY_WARN_DAYS } from "@/lib/inventory";
+import { isChemicalCategory, isEquipmentCategory, equipmentCode, serialCode, expiryState, expiryText, formatDateOnly, EXPIRY_WARN_DAYS } from "@/lib/inventory";
 import BatchQrModal, { QrBatch } from "@/components/manager/BatchQrModal";
+import ExpiryInput from "@/components/manager/ExpiryInput";
 
 const glass =
   "bg-white/40 backdrop-blur-2xl border border-white/60 shadow-[0_8px_32px_rgba(15,23,42,0.10)] ring-1 ring-inset ring-white/40";
 
 const glassField =
-  "w-full px-3.5 py-2.5 rounded-2xl border border-white/70 bg-white/60 backdrop-blur-xl text-sm font-medium text-slate-800 placeholder:text-slate-400 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500/60";
+  "w-full px-3.5 py-2.5 rounded-2xl border border-white/70 bg-white/60 backdrop-blur-xl text-base sm:text-sm font-medium text-slate-800 placeholder:text-slate-400 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500/60";
 
 // Units offered in the dropdown. "Other" lets the manager type any other unit.
 const UNIT_OPTIONS = ["kg", "g", "mg", "L", "mL", "pcs", "Tablet", "Box", "Bottle", "Pack", "Set"];
@@ -122,12 +123,6 @@ const REASON_STYLE: Record<string, { label: string; cls: string }> = {
   OTHER: { label: "Other", cls: "text-slate-700 bg-slate-500/10 border-slate-400/30" },
   EXPIRED: { label: "Expired", cls: "text-purple-700 bg-purple-500/10 border-purple-400/30" },
   EXPIRING_SOON: { label: "Expiring soon", cls: "text-amber-800 bg-amber-400/20 border-amber-400/40" },
-};
-
-// Today as "YYYY-MM-DD" in the browser's time zone (earliest date the date picker allows)
-const todayInput = () => {
-  const d = new Date();
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 };
 
 const finalUnit = (f: ItemForm) => (f.unit === OTHER ? f.customUnit.trim() : f.unit);
@@ -402,7 +397,7 @@ function ItemFields({
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-3">
         <div>
           <label className="block text-xs font-bold text-slate-700 mb-1.5">Quantity *</label>
           <input
@@ -456,16 +451,7 @@ function ItemFields({
 
       {mode === "add" && chemical && (
         <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1.5">
-            Expiry date <span className="font-medium text-slate-400">(optional)</span>
-          </label>
-          <input
-            type="date"
-            min={todayInput()}
-            value={form.expiryDate}
-            onChange={(e) => setForm({ ...form, expiryDate: e.target.value })}
-            className={glassField}
-          />
+          <ExpiryInput value={form.expiryDate} onChange={(v) => setForm((f) => ({ ...f, expiryDate: v }))} className={glassField} />
           <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
             Chemicals are stored in batches. Each expiry date gets its own serial code and QR code.
           </p>
@@ -603,8 +589,14 @@ export default function InventoryManagementPage() {
 
   const isChemicalId = (categoryId: string) => isChemicalCategory(categories.find((c) => c.id === categoryId)?.name ?? "");
 
+  const isEquipmentId = (categoryId: string) => isEquipmentCategory(categories.find((c) => c.id === categoryId)?.name ?? "");
+
   const openQr = (b: { id: string; serialNo: number; expiryDate: string }, chemicalName: string) =>
     setQr({ id: b.id, serialCode: serialCode(b.serialNo), chemical: chemicalName, expiryText: formatDateOnly(b.expiryDate) });
+
+  // Equipment items: one QR code per item (it points to the item itself, there are no expiry batches)
+  const openEquipmentQr = (item: { id: string; name: string; model?: string }) =>
+    setQr({ kind: "equipment", id: item.id, serialCode: equipmentCode(item.id), chemical: item.name, model: item.model ?? "", expiryText: "" });
 
   const addCategory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -660,13 +652,19 @@ export default function InventoryManagementPage() {
       setItemForm(emptyForm(itemForm.categoryId)); // keep the category selected for quick multiple entries
       setOpenCats((o) => ({ ...o, [itemForm.categoryId]: true })); // show the new item
       const warn = lowMessage(json.data as Item);
-      const batchText = json.batch ? ` Batch ${serialCode(json.batch.serialNo)} created (QR code ready).` : "";
+      const equipmentAdded = !json.batch && isEquipmentId(itemForm.categoryId);
+      const batchText = json.batch
+        ? ` Batch ${serialCode(json.batch.serialNo)} created (QR code ready).`
+        : equipmentAdded
+        ? ` QR code ${equipmentCode(json.data.id)} ready.`
+        : "";
       setToast(
         warn
           ? { message: `Item added.${batchText} ${warn}`, type: "warning" }
           : { message: `Item added successfully.${batchText}`, type: "success" }
       );
       if (json.batch) openQr(json.batch, itemForm.name.trim());
+      else if (equipmentAdded) openEquipmentQr(json.data as Item);
       await load();
     } catch (err) {
       setToast({ message: errMsg(err, "Something went wrong"), type: "error" });
@@ -1026,7 +1024,7 @@ export default function InventoryManagementPage() {
       {/* Step 1 + Step 2 */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Step 1: category */}
-        <form onSubmit={addCategory} className={`${glass} p-6 rounded-3xl space-y-4`}>
+        <form onSubmit={addCategory} className={`${glass} p-4 sm:p-6 rounded-3xl space-y-4`}>
           <h3 className="font-semibold text-base text-slate-900 flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-bold flex items-center justify-center">1</span>
             Add Category
@@ -1034,8 +1032,9 @@ export default function InventoryManagementPage() {
           <p className="text-xs text-slate-600">e.g. Chemicals, Glassware, Equipment, Safety Items</p>
           <p className="text-[11px] text-slate-500 leading-relaxed">
             Items in a category with &quot;Chemical&quot; in its name also get an expiry date, batches, serial codes and QR codes.
+            Items in a category with &quot;Equipment&quot; in its name get a QR code too.
           </p>
-          <div className="flex gap-3">
+          <div className="flex flex-col sm:flex-row gap-3">
             <input
               type="text"
               value={catName}
@@ -1047,7 +1046,7 @@ export default function InventoryManagementPage() {
             <Button
               type="submit"
               disabled={savingCat}
-              className="bg-blue-600 hover:bg-blue-700 text-white rounded-2xl h-11 px-5 font-semibold shadow-lg cursor-pointer flex items-center gap-2 flex-shrink-0"
+              className="w-full sm:w-auto justify-center bg-blue-600 hover:bg-blue-700 text-white rounded-2xl h-11 px-5 font-semibold shadow-lg cursor-pointer flex items-center gap-2 flex-shrink-0"
             >
               {savingCat ? <Loader2 size={16} className="animate-spin" /> : <FolderPlus size={16} />} Add
             </Button>
@@ -1055,7 +1054,7 @@ export default function InventoryManagementPage() {
         </form>
 
         {/* Step 2: item */}
-        <form ref={itemFormRef} onSubmit={addItem} className={`${glass} relative z-20 p-6 rounded-3xl space-y-4`}>
+        <form ref={itemFormRef} onSubmit={addItem} className={`${glass} relative z-20 p-4 sm:p-6 rounded-3xl space-y-4`}>
           <h3 className="font-semibold text-base text-slate-900 flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-bold flex items-center justify-center">2</span>
             Add Item
@@ -1080,7 +1079,7 @@ export default function InventoryManagementPage() {
       </div>
 
       {/* Items, grouped by category */}
-      <div className={`${glass} p-6 rounded-3xl space-y-5`}>
+      <div className={`${glass} p-4 sm:p-6 rounded-3xl space-y-5`}>
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/60 pb-3">
           <h3 className="font-semibold text-base text-slate-900 flex items-center gap-2">
             <Layers size={18} className="text-blue-600" /> Inventory by Category
@@ -1176,9 +1175,9 @@ export default function InventoryManagementPage() {
                 >
                             <div
                               onClick={child ? () => setSelectedModel((cur) => (cur === item.id ? null : item.id)) : undefined}
-                              className={`flex items-center justify-between gap-3 py-3 pr-4 ${child ? "pl-4 cursor-pointer" : "pl-4"}`}
+                              className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 py-3 pr-3 sm:pr-4 ${child ? "pl-4 cursor-pointer" : "pl-4"}`}
                             >
-                              <div className="min-w-0">
+                              <div className="min-w-0 sm:flex-1">
                                 <p className="text-sm font-semibold text-slate-800 break-words flex flex-wrap items-center gap-2">
                                   {child ? (
                                     <span className="flex items-center gap-2">
@@ -1233,7 +1232,7 @@ export default function InventoryManagementPage() {
                                 )}
                               </div>
 
-                              <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                              <div className="flex items-center justify-between sm:justify-end gap-2 sm:shrink-0" onClick={(e) => e.stopPropagation()}>
                                 <span
                                   className={`text-sm font-bold tabular-nums whitespace-nowrap px-3 py-1 rounded-xl border ${
                                     stockState(item) === "out"
@@ -1246,18 +1245,28 @@ export default function InventoryManagementPage() {
                                   {fmtQty(item.quantity)}
                                   {item.unit && <span className="text-slate-500 font-semibold"> {formatUnit(item.unit)}</span>}
                                 </span>
+                                <div className="flex items-center gap-0.5 sm:gap-1.5">
                                 <button
                                   onClick={() => setRestock({ item, amount: "", expiryDate: "", fromAdd: false })}
-                                  className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-500/10 transition-all cursor-pointer"
+                                  className="p-2 sm:p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-500/10 transition-all cursor-pointer"
                                   title="Add stock (new stock arrived)"
                                 >
                                   <PackagePlus size={15} />
                                 </button>
+                                {isEquipmentId(item.categoryId) && (
+                                  <button
+                                    onClick={() => openEquipmentQr(item)}
+                                    className="p-2 sm:p-1.5 rounded-lg text-indigo-600 hover:bg-indigo-500/10 transition-all cursor-pointer"
+                                    title="QR code"
+                                  >
+                                    <QrCode size={15} />
+                                  </button>
+                                )}
                                 {!isChemicalId(item.categoryId) && (
                                   <button
                                     onClick={() => setRemoveStock({ item, quantity: "", reason: "", note: "" })}
                                     disabled={item.quantity <= 0}
-                                    className="p-1.5 rounded-lg text-orange-600 hover:bg-orange-500/10 transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                                    className="p-2 sm:p-1.5 rounded-lg text-orange-600 hover:bg-orange-500/10 transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                                     title="Remove stock (broken, dismissed ...)"
                                   >
                                     <PackageMinus size={15} />
@@ -1265,18 +1274,19 @@ export default function InventoryManagementPage() {
                                 )}
                                 <button
                                   onClick={() => setEditItem({ id: item.id, form: toForm(item), hasBatches: item.batches.length > 0 })}
-                                  className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-500/10 transition-all cursor-pointer"
+                                  className="p-2 sm:p-1.5 rounded-lg text-blue-600 hover:bg-blue-500/10 transition-all cursor-pointer"
                                   title="Edit item"
                                 >
                                   <Edit3 size={15} />
                                 </button>
                                 <button
                                   onClick={() => setConfirmDel({ kind: "item", id: item.id, label: item.name, detail: item.model ? `Model: ${item.model}` : undefined })}
-                                  className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 transition-all cursor-pointer"
+                                  className="p-2 sm:p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 transition-all cursor-pointer"
                                   title="Delete item"
                                 >
                                   <Trash2 size={15} />
                                 </button>
+                                </div>
                               </div>
                             </div>
                               {child && selectedModel === item.id && (
@@ -1302,41 +1312,43 @@ export default function InventoryManagementPage() {
               return (
                 <section key={cat.id} className="rounded-2xl bg-white/50 border border-white/70 overflow-hidden">
                   {/* Category header */}
-                  <div className="flex items-center justify-between gap-3 px-4 py-3 bg-white/60">
+                  <div className="flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-3 bg-white/60">
                     <button
                       type="button"
                       onClick={() => !q && toggleCategory(cat.id)}
                       aria-expanded={isOpen}
-                      className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                      className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 text-left cursor-pointer"
                     >
                       <ChevronRight size={16} className={`shrink-0 text-slate-500 transition-transform duration-200 ${isOpen ? "rotate-90" : ""}`} />
                       <span className={`p-2 rounded-xl bg-gradient-to-br ${color} text-white shadow shrink-0`}>
                         <Folder size={15} />
                       </span>
-                      <span className="font-bold text-sm text-slate-900 truncate">{cat.name}</span>
-                      <span className="text-[11px] font-bold text-blue-700 bg-blue-500/10 px-2.5 py-0.5 rounded-full shrink-0">
-                        {q && groups.length !== total ? `${groups.length} of ${total} items` : plural(total)}
+                      <span className="min-w-0 flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-3">
+                        <span className="max-w-full font-bold text-sm text-slate-900 truncate">{cat.name}</span>
+                        <span className="text-[11px] font-bold text-blue-700 bg-blue-500/10 px-2.5 py-0.5 rounded-full shrink-0">
+                          {q && groups.length !== total ? `${groups.length} of ${total} items` : plural(total)}
+                        </span>
                       </span>
                     </button>
 
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         onClick={() => addItemTo(cat.id)}
-                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/10 transition-all cursor-pointer"
+                        className="flex items-center gap-1 px-2.5 py-2 sm:py-1.5 rounded-xl text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/10 transition-all cursor-pointer"
                         title={`Add an item to ${cat.name}`}
                       >
                         <Plus size={14} /> <span className="hidden sm:inline">Add item</span>
                       </button>
                       <button
                         onClick={() => setRenameCat({ id: cat.id, name: cat.name })}
-                        className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-500/10 transition-all cursor-pointer"
+                        className="p-2 sm:p-1.5 rounded-lg text-blue-600 hover:bg-blue-500/10 transition-all cursor-pointer"
                         title="Rename category"
                       >
                         <Edit3 size={15} />
                       </button>
                       <button
                         onClick={() => setConfirmDel({ kind: "category", id: cat.id, label: cat.name })}
-                        className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 transition-all cursor-pointer"
+                        className="p-2 sm:p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 transition-all cursor-pointer"
                         title="Delete category"
                       >
                         <Trash2 size={15} />
@@ -1377,9 +1389,9 @@ export default function InventoryManagementPage() {
                                       setExpanded((x) => ({ ...x, [gKey]: !x[gKey] }));
                                     }
                                   }}
-                                  className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-white/60 cursor-pointer"
+                                  className="flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-3 hover:bg-white/60 cursor-pointer"
                                 >
-                                  <div className="min-w-0 flex items-start gap-2">
+                                  <div className="min-w-0 flex-1 flex items-start gap-2">
                                     <ChevronRight size={15} className={`mt-0.5 shrink-0 text-slate-500 transition-transform duration-200 ${gOpen ? "rotate-90" : ""}`} />
                                     <div className="min-w-0">
                                       <p className="text-sm font-semibold text-slate-800 break-words flex flex-wrap items-center gap-2">
@@ -1417,7 +1429,7 @@ export default function InventoryManagementPage() {
                                         setItemForm((f) => ({ ...f, categoryId: cat.id, name: g.name }));
                                         itemFormRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
                                       }}
-                                      className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-500/10 transition-all cursor-pointer"
+                                      className="p-2 sm:p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-500/10 transition-all cursor-pointer"
                                       title="Add another model of this item"
                                     >
                                       <Plus size={15} />
@@ -1446,7 +1458,7 @@ export default function InventoryManagementPage() {
       </div>
 
       {/* Recent activity: stock taken out of the inventory (last ACTIVITY_DAYS days) */}
-      <div className={`${glass} p-6 rounded-3xl space-y-4`}>
+      <div className={`${glass} p-4 sm:p-6 rounded-3xl space-y-4`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/60 pb-3">
           <h3 className="font-semibold text-base text-slate-900 flex items-center gap-2">
             <History size={18} className="text-blue-600" /> Recent Activity
@@ -1497,7 +1509,7 @@ export default function InventoryManagementPage() {
                     {g.rows.map((r) => {
                       const reason = REASON_STYLE[r.reason] ?? REASON_STYLE.OTHER;
                       return (
-                        <li key={r.id} className="flex items-start gap-3 px-3.5 py-3">
+                        <li key={r.id} className="flex items-start gap-2.5 sm:gap-3 px-3 sm:px-3.5 py-3">
                           <span className={`p-2 rounded-xl border shrink-0 ${reason.cls}`}>
                             <PackageMinus size={15} />
                           </span>
@@ -1520,8 +1532,12 @@ export default function InventoryManagementPage() {
                               {r.serialNo !== null && ` · ${serialCode(r.serialNo)}`}
                               {r.note && r.serialNo === null && ` · ${r.note}`}
                             </p>
+                            {/* Phones: time and name go under the details (the right column is hidden) */}
+                            <p className="sm:hidden text-[11px] text-slate-400 mt-0.5">
+                              {new Date(r.createdAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })} · {r.removedBy}
+                            </p>
                           </div>
-                          <div className="text-right shrink-0">
+                          <div className="hidden sm:block text-right shrink-0">
                             <p className="text-[11px] font-semibold text-slate-600">
                               {new Date(r.createdAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
                             </p>
@@ -1644,16 +1660,7 @@ export default function InventoryManagementPage() {
 
               {chemicalRestock && (
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Expiry date <span className="font-medium text-slate-400">(optional)</span>
-                  </label>
-                  <input
-                    type="date"
-                    min={todayInput()}
-                    value={restock.expiryDate}
-                    onChange={(e) => setRestock({ ...restock, expiryDate: e.target.value })}
-                    className={glassField}
-                  />
+                  <ExpiryInput value={restock.expiryDate} onChange={(v) => setRestock((r) => (r ? { ...r, expiryDate: v } : r))} className={glassField} />
                   <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
                     {restock.item.batches.length > 0 && (
                       <span className="block font-semibold text-slate-600">

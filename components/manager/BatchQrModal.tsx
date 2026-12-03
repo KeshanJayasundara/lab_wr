@@ -9,6 +9,8 @@ export type QrBatch = {
   serialCode: string; // CHM-00012
   chemical: string; // chemical name
   expiryText: string; // 15 Mar 2027
+  kind?: "chemical" | "equipment"; // default "chemical". Equipment: `chemical` holds the item name, no expiry date
+  model?: string; // equipment only (optional)
 };
 
 // Base address of the site. Set NEXT_PUBLIC_APP_URL in .env (e.g. https://your-app.vercel.app or http://192.168.1.10:3000)
@@ -39,17 +41,20 @@ function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, 
   } while (ctx.measureText(text).width > maxWidth && size > 12);
 }
 
-// QR code for one chemical batch. Scanning it opens a page with the chemical name, expiry date and serial code.
+// QR code for one chemical batch or one equipment item. Scanning it opens a page with its details.
 export default function BatchQrModal({ batch, onClose }: { batch: QrBatch; onClose: () => void }) {
   const [src, setSrc] = useState("");
+  const isEquipment = batch.kind === "equipment";
+  // Second line of the label: expiry date (chemical) or model (equipment, only when there is one)
+  const line2 = isEquipment ? (batch.model?.trim() ? `Model: ${batch.model.trim()}` : "") : `Expiry: ${batch.expiryText}`;
 
   const link = buildQrLink(batch);
   const localOnly = isLocalOnly(link);
   const problem = !batch.id
     ? "Batch id is missing, so the QR code cannot be created."
     : isBad(batch.chemical)
-    ? "Chemical name is missing, so the QR code cannot be created."
-    : isBad(batch.expiryText)
+    ? `${isEquipment ? "Item" : "Chemical"} name is missing, so the QR code cannot be created.`
+    : !isEquipment && isBad(batch.expiryText)
     ? "Expiry date is missing or invalid, so the QR code cannot be created."
     : "";
 
@@ -97,8 +102,10 @@ export default function BatchQrModal({ batch, onClose }: { batch: QrBatch; onClo
       fitText(ctx, batch.chemical, W - 40, 32, "bold");
       ctx.fillText(batch.chemical, W / 2, 545);
 
-      fitText(ctx, `Expiry: ${batch.expiryText}`, W - 40, 26, "normal");
-      ctx.fillText(`Expiry: ${batch.expiryText}`, W / 2, 590);
+      if (line2) {
+        fitText(ctx, line2, W - 40, 26, "normal");
+        ctx.fillText(line2, W / 2, 590);
+      }
 
       fitText(ctx, batch.serialCode, W - 40, 28, "bold");
       ctx.fillText(batch.serialCode, W / 2, 633);
@@ -129,7 +136,7 @@ export default function BatchQrModal({ batch, onClose }: { batch: QrBatch; onClo
       <div class="label">
         <img src="${src}" />
         <h1>${esc(batch.chemical)}</h1>
-        <p>Expiry: <b>${esc(batch.expiryText)}</b></p>
+        ${line2 ? `<p>${esc(line2)}</p>` : ""}
         <p class="serial">${esc(batch.serialCode)}</p>
       </div>
       <script>window.onload=function(){window.print()}<\/script>
@@ -141,7 +148,7 @@ export default function BatchQrModal({ batch, onClose }: { batch: QrBatch; onClo
     <div className="fixed inset-0 z-[65] flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm" onClick={onClose}>
       <div className="w-full max-w-sm max-h-[92vh] overflow-y-auto rounded-3xl bg-white/95 backdrop-blur-2xl border border-white shadow-2xl p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
-          <h3 className="font-bold text-base text-slate-900">Batch QR Code</h3>
+          <h3 className="font-bold text-base text-slate-900">{isEquipment ? "Equipment QR Code" : "Batch QR Code"}</h3>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-700 cursor-pointer">
             <X size={20} />
           </button>
@@ -165,9 +172,12 @@ export default function BatchQrModal({ batch, onClose }: { batch: QrBatch; onClo
 
         <div className="text-center space-y-0.5">
           <p className="text-sm font-bold text-slate-900">{batch.chemical}</p>
-          <p className="text-xs text-slate-600">
-            Expiry: <span className="font-semibold text-slate-800">{batch.expiryText}</span>
-          </p>
+          {line2 && (
+            <p className="text-xs text-slate-600">
+              {isEquipment ? "Model: " : "Expiry: "}
+              <span className="font-semibold text-slate-800">{isEquipment ? batch.model?.trim() : batch.expiryText}</span>
+            </p>
+          )}
           <p className="text-xs font-bold tracking-wider text-blue-700">{batch.serialCode}</p>
         </div>
 

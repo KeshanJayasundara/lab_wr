@@ -1,5 +1,6 @@
 import tls from "tls";
 import { randomBytes } from "crypto";
+import { QUOTATION } from "@/lib/quotationConfig";
 
 /**
  * Tiny SMTP client (no extra npm package needed).
@@ -21,20 +22,25 @@ const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
 const b64Lines = (s: string) => (b64(s).match(/.{1,76}/g) || []).join("\r\n");
 const encodeHeader = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${b64(s)}?=`);
 
-type MailInput = { host: string; port: number; user: string; pass: string; from: string; to: string; subject: string; text: string; html: string };
+type Attachment = { filename: string; contentType: string; content: Buffer };
+type MailInput = { host: string; port: number; user: string; pass: string; from: string; to: string; subject: string; text: string; html: string; attachments?: Attachment[] };
+
+// attachment bytes -> base64 wrapped at 76 characters
+const bufLines = (buf: Buffer) => (buf.toString("base64").match(/.{1,76}/g) || []).join("\r\n");
 
 function buildMessage(m: MailInput) {
   const boundary = `=_nwsdb_${randomBytes(12).toString("hex")}`;
   const domain = m.user.split("@")[1] || "localhost";
-  return [
+  const headers = [
     `From: ${m.from}`,
     `To: ${m.to}`,
     `Subject: ${encodeHeader(m.subject)}`,
     `Date: ${new Date().toUTCString()}`,
     `Message-ID: <${randomBytes(12).toString("hex")}@${domain}>`,
     "MIME-Version: 1.0",
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-    "",
+  ];
+  // the readable body: plain text + html
+  const altBody = [
     `--${boundary}`,
     'Content-Type: text/plain; charset="UTF-8"',
     "Content-Transfer-Encoding: base64",
@@ -46,8 +52,36 @@ function buildMessage(m: MailInput) {
     "",
     b64Lines(m.html),
     `--${boundary}--`,
+  ];
+
+  if (!m.attachments || m.attachments.length === 0) {
+    return [...headers, `Content-Type: multipart/alternative; boundary="${boundary}"`, "", ...altBody, ""].join("\r\n");
+  }
+
+  // with attachments: multipart/mixed = [ the body (multipart/alternative) + the files ]
+  const mixed = `=_nwsdb_mixed_${randomBytes(12).toString("hex")}`;
+  const parts: string[] = [
+    ...headers,
+    `Content-Type: multipart/mixed; boundary="${mixed}"`,
     "",
-  ].join("\r\n");
+    `--${mixed}`,
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    "",
+    ...altBody,
+  ];
+  for (const a of m.attachments) {
+    const name = a.filename.replace(/[^A-Za-z0-9._-]/g, "_");
+    parts.push(
+      `--${mixed}`,
+      `Content-Type: ${a.contentType}; name="${name}"`,
+      "Content-Transfer-Encoding: base64",
+      `Content-Disposition: attachment; filename="${name}"`,
+      "",
+      bufLines(a.content)
+    );
+  }
+  parts.push(`--${mixed}--`, "");
+  return parts.join("\r\n");
 }
 
 function smtpSend(m: MailInput): Promise<void> {
@@ -178,4 +212,53 @@ export async function sendPasswordResetOtp(to: string, name: string, otp: string
         <p style="color:#94a3b8;font-size:12px;margin-top:24px">NWSDB Water Reclamation Section</p>
       </div>`,
   });
+}
+
+/**
+ * Sends a private-sample quotation (PDF attached) to the customer.
+ * In development, when SMTP_USER / SMTP_PASS are not set, nothing is sent: it is only printed in the terminal
+ * and `simulated: true` is returned so the screen can say so.
+ */
+export async function sendQuotationEmail(input: { to: string; customerName: string; refNo: string; pdf: Buffer }): Promise<{ simulated: boolean }> {
+  const user = (process.env.SMTP_USER || "").trim();
+  const pass = (process.env.SMTP_PASS || "").replace(/\s+/g, "");
+
+  if (!user || !pass) {
+    if (process.env.NODE_ENV !== "production") {
+      console.log(`\n[DEV ONLY] SMTP not configured. Quotation ${input.refNo} (${input.pdf.length} bytes) would be e-mailed to ${input.to}\n`);
+      return { simulated: true };
+    }
+    throw new Error("SMTP is not configured (SMTP_USER / SMTP_PASS)");
+  }
+
+  const name = input.customerName || "Customer";
+  const safeName = escapeHtml(name);
+  const safeRef = escapeHtml(input.refNo);
+
+  await smtpSend({
+    host: process.env.SMTP_HOST || "smtp.gmail.com",
+    port: Number(process.env.SMTP_PORT || 465),
+    user,
+    pass,
+    from: process.env.SMTP_FROM || `"NWSDB Water Reclamation" <${user}>`,
+    to: input.to,
+    subject: `Quotation ${input.refNo} - NWSDB Water Reclamation Section`,
+    text:
+      `Dear ${name},\n\n` +
+      `Please find attached the quotation (Ref: ${input.refNo}) for the water quality tests you requested.\n\n` +
+      `${QUOTATION.payNote}\n\n` +
+      `Telephone: ${QUOTATION.telephone}\nE-mail: ${QUOTATION.email}\n\n` +
+      `${QUOTATION.board}\n${QUOTATION.section}`,
+    html: `
+      <div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0f172a">
+        <h2 style="margin:0 0 12px">Quotation ${safeRef}</h2>
+        <p>Dear ${safeName},</p>
+        <p>Please find attached the quotation (Ref: <b>${safeRef}</b>) for the water quality tests you requested.</p>
+        <p style="color:#475569;font-size:14px">${escapeHtml(QUOTATION.payNote)}</p>
+        <p style="color:#475569;font-size:14px">Telephone: ${escapeHtml(QUOTATION.telephone)}<br/>E-mail: ${escapeHtml(QUOTATION.email)}</p>
+        <p style="color:#94a3b8;font-size:12px;margin-top:24px">${escapeHtml(QUOTATION.board)}<br/>${escapeHtml(QUOTATION.section)}</p>
+      </div>`,
+    attachments: [{ filename: `Quotation-${input.refNo.replace(/\//g, "-")}.pdf`, contentType: "application/pdf", content: input.pdf }],
+  });
+  return { simulated: false };
 }

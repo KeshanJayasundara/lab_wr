@@ -43,6 +43,7 @@ model TestRecord {
   parameter  String    // e.g., pH, Turbidity, COD, BOD
   value      Float
   valueText  String?   // Original text for ratio results, e.g. "1:2" (value then holds 1/2)
+  tankNo     Int?      // 1 or 2 - which tank the sample came from (Sedimentation / Aeration units that have two tanks). null = tank 1 / not applicable
   unit       String    // e.g., mg/L, NTU
   status     String    // Normal, Warning, Critical
   testedBy   String
@@ -172,6 +173,13 @@ model ParameterChemicalDosage {
   updatedAt     DateTime       @updatedAt
 
   @@unique([typeId, parameterName, chemicalId])
+}
+
+// Private-sample quotation reference numbers, e.g. "2027/NW/WR/001".
+// One row per year; lastNo goes up by 1 for every quotation PDF. A new year starts again at 1.
+model QuotationCounter {
+  year   Int @id
+  lastNo Int @default(0)
 }
 
 model FacilityProfile {
@@ -438,4 +446,36 @@ model InventoryRemoval {
   createdAt    DateTime  @default(now())
 
   @@index([createdAt])
+}
+
+// ---------------------------------------------------------------
+// Report formats ("Manage Report Formats")
+// One ReportFormat per report (e.g. "daily-testing"); every save of the layout can create a new
+// ReportFormatVersion. A month is exported with the version that was in force at the END of that
+// month (effectiveFrom <= month end), so old months keep their old format when regenerated.
+// `config` is the full layout snapshot (see lib/reportFormatConfig.ts).
+// ---------------------------------------------------------------
+model ReportFormat {
+  id          String                @id @default(uuid())
+  key         String                @unique // e.g. "daily-testing"
+  name        String
+  description String?
+  versions    ReportFormatVersion[]
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+}
+
+model ReportFormatVersion {
+  id            String       @id @default(uuid())
+  formatId      String
+  format        ReportFormat @relation(fields: [formatId], references: [id], onDelete: Cascade)
+  version       Int
+  effectiveFrom DateTime     @db.Date
+  config        Json
+  note          String?
+  createdBy     String?
+  createdAt     DateTime     @default(now())
+
+  @@unique([formatId, version])
+  @@index([formatId, effectiveFrom])
 }
