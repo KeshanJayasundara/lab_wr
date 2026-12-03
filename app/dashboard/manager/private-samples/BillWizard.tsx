@@ -3,20 +3,22 @@
 /**
  * Bill / Quotation wizard
  *
- *  1. Customer   name, address, phone
+ *  1. Customer   name, address, phone, e-mail (optional)
  *  2. Samples    number of samples
  *  3. Tests      pick the parameters the customer asked for (from the private-sample price list)
- *  4. SSCL       type the SSCL rate – amount is calculated from the parameters' subtotal
- *  5. VAT        type the VAT rate – VAT is calculated on (subtotal + SSCL)
- *  6. Preview    the A4 quotation
- *  7. PDF        generated PDF with Download / Print
+ *  4. Transport  type the transport cost (Rs.) – it is added to the tests
+ *  5. SSCL       type the SSCL rate – amount is calculated from (tests + transport)
+ *  6. VAT        type the VAT rate – VAT is calculated on (tests + transport + SSCL)
+ *  7. Preview    the A4 quotation, with its "Our ref:" number (2027/NW/WR/001)
+ *  8. PDF        generated PDF with Share (e-mail) / Download / Print
  *
  * The total builds up at the bottom while you go through the steps.
  */
 
 import { formatChem } from "@/lib/chemFormat";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { X, Check, ChevronLeft, ChevronRight, Loader2, Download, Printer, FileText, Search, AlertCircle } from "lucide-react";
+import { flushSync } from "react-dom";
+import { X, Check, ChevronLeft, ChevronRight, Loader2, Download, Printer, FileText, Search, AlertCircle, Mail, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { uniqueByParameter, calcQuotation } from "@/lib/privateBilling";
 import QuotationDoc, { A4_W, A4_H, type QuotationData } from "./QuotationDoc";
@@ -33,7 +35,9 @@ type PriceRow = {
   price: number;
 };
 
-const STEPS = ["Customer", "Samples", "Tests", "SSCL", "VAT", "Preview", "PDF"];
+const STEPS = ["Customer", "Samples", "Tests", "Transport", "SSCL", "VAT", "Preview", "PDF"];
+const ST = { CUSTOMER: 1, SAMPLES: 2, TESTS: 3, TRANSPORT: 4, SSCL: 5, VAT: 6, PREVIEW: 7, PDF: 8 } as const;
+const EMAIL_RE = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
 
 const field =
   "w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 bg-white text-sm font-medium text-slate-800 placeholder:text-slate-400 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500/60";
@@ -57,6 +61,7 @@ export default function BillWizard({
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
   const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
   const [date, setDate] = useState(today());
   // 2
   const [samples, setSamples] = useState("1");
@@ -64,14 +69,25 @@ export default function BillWizard({
   const [catId, setCatId] = useState(categories[0]?.id ?? "");
   const [selected, setSelected] = useState<Record<string, boolean>>({}); // by parameterId
   const [search, setSearch] = useState("");
-  // 4 + 5
+  // 4 transport cost (Rs.)
+  const [transport, setTransport] = useState("");
+  // 5 + 6
   const [ssclRate, setSsclRate] = useState("2.5");
   const [vatRate, setVatRate] = useState("18");
-  // 7
+  // 7 + 8
   const [pdfUrl, setPdfUrl] = useState("");
   const [generating, setGenerating] = useState(false);
+  const [refNo, setRefNo] = useState(""); // the "Our ref:" number taken for this quotation (taken once, when the PDF is created)
+  const [previewRef, setPreviewRef] = useState(""); // the number the preview shows before it is taken
+  const shareBlobRef = useRef<Blob | null>(null); // the e-mailed copy (no signature area), made the first time it is needed
+  // share by e-mail
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareTo, setShareTo] = useState<string | null>(null); // null = not edited: use the customer e-mail from step 1
+  const [sharing, setSharing] = useState(false);
+  const [shareMsg, setShareMsg] = useState<{ type: "ok" | "warn" | "error"; text: string } | null>(null);
 
-  const captureRef = useRef<HTMLDivElement>(null);
+  const captureRef = useRef<HTMLDivElement>(null); // full document (with the signature area): Print / Download
+  const shareCaptureRef = useRef<HTMLDivElement>(null); // same document WITHOUT the signature area: e-mail
   const previewWrap = useRef<HTMLDivElement>(null);
   const pdfFrame = useRef<HTMLIFrameElement>(null);
   const [scale, setScale] = useState(0.7);
@@ -83,6 +99,9 @@ export default function BillWizard({
   const n = samplesOk ? samplesNum : 1;
   const ssclNum = Number(ssclRate);
   const vatNum = Number(vatRate);
+  const transportNum = transport.trim() === "" ? 0 : Number(transport);
+  const transportOk = Number.isFinite(transportNum) && transportNum >= 0 && transportNum <= 100_000_000;
+  const transportAmt = transportOk ? round2(transportNum) : 0;
   const ssclOk = ssclRate.trim() !== "" && Number.isFinite(ssclNum) && ssclNum >= 0 && ssclNum < 100;
   const vatOk = vatRate.trim() !== "" && Number.isFinite(vatNum) && vatNum >= 0 && vatNum <= 100;
 
@@ -90,7 +109,9 @@ export default function BillWizard({
   // a parameter that sits in several sub-categories is charged only once
   const chosen = useMemo(() => uniqueByParameter(catRows.filter((r) => selected[r.parameterId])), [catRows, selected]);
   const lines = chosen.map((r) => ({ name: r.parameterName, cost: round2(r.price * n) }));
-  const subtotal = round2(lines.reduce((a, l) => a + l.cost, 0));
+  const testsSubtotal = round2(lines.reduce((a, l) => a + l.cost, 0));
+  // SSCL and VAT are worked out on the tests + the transport cost
+  const subtotal = round2(testsSubtotal + transportAmt);
   const calc = calcQuotation(subtotal, ssclOk ? ssclNum : 0, vatOk ? vatNum : 0);
   const categoryName = categories.find((c) => c.id === catId)?.name ?? "";
 
@@ -110,6 +131,8 @@ export default function BillWizard({
 
   const docData: QuotationData = {
     customer: { name: name.trim(), address: address.trim(), phone: phone.trim() },
+    refNo: refNo || previewRef,
+    transport: transportAmt,
     date,
     categoryName,
     samples: n,
@@ -125,7 +148,7 @@ export default function BillWizard({
 
   // fit the A4 preview into the available width
   useEffect(() => {
-    if (step !== 6 || !previewWrap.current) return;
+    if (step !== ST.PREVIEW || !previewWrap.current) return;
     const el = previewWrap.current;
     const fit = () => setScale(Math.min(1, (el.clientWidth - 2) / A4_W));
     fit();
@@ -133,6 +156,17 @@ export default function BillWizard({
     ro.observe(el);
     return () => ro.disconnect();
   }, [step]);
+
+  // the preview shows the number this quotation will get (only looked at here, it is taken when the PDF is created)
+  useEffect(() => {
+    if (step !== ST.PREVIEW || refNo) return;
+    let cancelled = false;
+    fetch("/api/manager/private-quotations/ref", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((j) => { if (!cancelled && j?.success && typeof j.ref === "string") setPreviewRef(j.ref); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [step, refNo]);
 
   // free the generated PDF when the wizard closes
   const urlRef = useRef("");
@@ -145,14 +179,16 @@ export default function BillWizard({
     if (s === 1) {
       if (!name.trim()) return "Enter the customer name";
       if (!address.trim()) return "Enter the address";
+      if (email.trim() && !EMAIL_RE.test(email.trim())) return "The customer e-mail is not valid";
     }
-    if (s === 2 && !samplesOk) return "Number of samples must be 1 or more";
-    if (s === 3) {
+    if (s === ST.SAMPLES && !samplesOk) return "Number of samples must be 1 or more";
+    if (s === ST.TESTS) {
       if (!catId) return "Select a category";
       if (chosen.length === 0) return "Select at least one test";
     }
-    if (s === 4 && !ssclOk) return "Enter a valid SSCL rate (0 – 99.9)";
-    if (s === 5 && !vatOk) return "Enter a valid VAT rate (0 – 100)";
+    if (s === ST.TRANSPORT && !transportOk) return "Enter a valid transport cost (0 or more)";
+    if (s === ST.SSCL && !ssclOk) return "Enter a valid SSCL rate (0 – 99.9)";
+    if (s === ST.VAT && !vatOk) return "Enter a valid VAT rate (0 – 100)";
     return "";
   };
 
@@ -160,7 +196,7 @@ export default function BillWizard({
     const e = validate(step);
     if (e) return setErr(e);
     setErr("");
-    if (step === 6) return void makePdf();
+    if (step === ST.PREVIEW) return void makePdf();
     setStep((s) => s + 1);
   };
   const back = () => { setErr(""); setStep((s) => Math.max(1, s - 1)); };
@@ -178,48 +214,64 @@ export default function BillWizard({
 
   /* ── PDF ── */
 
+  // A4 PDF from one rendered document (long lists of tests continue on the next page)
+  const renderPdfBlob = async (el: HTMLElement): Promise<Blob> => {
+    const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import("html2canvas-pro"), import("jspdf")]);
+    const canvas = await html2canvas(el, { scale: 2, backgroundColor: "#ffffff", useCORS: true });
+    const pdf = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
+    const pageW = 210;
+    const pageH = 297;
+    const pxPerPage = Math.floor((canvas.width * pageH) / pageW);
+
+    // a long list of tests simply continues on the next A4 page
+    let y = 0;
+    let first = true;
+    while (y < canvas.height) {
+      const h = Math.min(pxPerPage, canvas.height - y);
+      const part = document.createElement("canvas");
+      part.width = canvas.width;
+      part.height = h;
+      const ctx = part.getContext("2d")!;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, part.width, h);
+      ctx.drawImage(canvas, 0, y, canvas.width, h, 0, 0, canvas.width, h);
+      if (!first) pdf.addPage();
+      pdf.addImage(part.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, pageW, (h * pageW) / canvas.width);
+      y += h;
+      first = false;
+    }
+    return pdf.output("blob");
+  };
+
   const makePdf = async () => {
     if (!captureRef.current) return;
     setGenerating(true);
     setErr("");
     try {
-      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import("html2canvas-pro"), import("jspdf")]);
-      const canvas = await html2canvas(captureRef.current, { scale: 2, backgroundColor: "#ffffff", useCORS: true });
-      const pdf = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
-      const pageW = 210;
-      const pageH = 297;
-      const pxPerPage = Math.floor((canvas.width * pageH) / pageW);
-
-      // a long list of tests simply continues on the next A4 page
-      let y = 0;
-      let first = true;
-      while (y < canvas.height) {
-        const h = Math.min(pxPerPage, canvas.height - y);
-        const part = document.createElement("canvas");
-        part.width = canvas.width;
-        part.height = h;
-        const ctx = part.getContext("2d")!;
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, part.width, h);
-        ctx.drawImage(canvas, 0, y, canvas.width, h, 0, 0, canvas.width, h);
-        if (!first) pdf.addPage();
-        pdf.addImage(part.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, pageW, (h * pageW) / canvas.width);
-        y += h;
-        first = false;
+      // the "Our ref:" number is taken ONCE per quotation (making the PDF again keeps the same number)
+      if (!refNo) {
+        const res = await fetch("/api/manager/private-quotations/ref", { method: "POST" });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || typeof json.ref !== "string") throw new Error("ref");
+        flushSync(() => setRefNo(json.ref)); // show it in the document before the picture for the PDF is taken
       }
-
-      const url = URL.createObjectURL(pdf.output("blob"));
+      const blob = await renderPdfBlob(captureRef.current);
+      shareBlobRef.current = null; // the document may have changed: make the e-mail copy again when needed
+      const url = URL.createObjectURL(blob);
       if (pdfUrl) URL.revokeObjectURL(pdfUrl);
       setPdfUrl(url);
-      setStep(7);
-    } catch {
-      setErr("Couldn't create the PDF. Try again.");
+      setShareMsg(null);
+      setStep(ST.PDF);
+    } catch (e) {
+      setErr(e instanceof Error && e.message === "ref" ? "Couldn't get the reference number. Try again." : "Couldn't create the PDF. Try again.");
     } finally {
       setGenerating(false);
     }
   };
 
-  const fileName = `Quotation-${name.trim().replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "customer"}-${date}.pdf`;
+  const fileName = refNo
+    ? `Quotation-${refNo.replace(/\//g, "-")}.pdf`
+    : `Quotation-${name.trim().replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "customer"}-${date}.pdf`;
 
   const download = () => {
     const a = document.createElement("a");
@@ -239,9 +291,55 @@ export default function BillWizard({
     }
   };
 
+  /* ── share the PDF by e-mail ── */
+
+  const shareAddr = shareTo ?? email.trim();
+
+  const sendShare = async () => {
+    const to = shareAddr.trim();
+    if (!EMAIL_RE.test(to)) return setShareMsg({ type: "error", text: "Enter a valid e-mail address" });
+    if (!refNo) return setShareMsg({ type: "error", text: "The PDF is not ready" });
+
+    setSharing(true);
+    setShareMsg(null);
+    try {
+      // the e-mailed copy has no signature area (the signed / sealed copy is the printed or downloaded one)
+      let blob = shareBlobRef.current;
+      if (!blob) {
+        if (!shareCaptureRef.current) throw new Error("The PDF is not ready");
+        blob = await renderPdfBlob(shareCaptureRef.current);
+        shareBlobRef.current = blob;
+      }
+      if (blob.size > 4_000_000) throw new Error("The PDF is too large to send by e-mail. Use Download instead.");
+      const pdfBlob: Blob = blob; // (a fixed name so TypeScript keeps it as a Blob inside the callback below)
+      const dataUrl: string = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result));
+        fr.onerror = () => reject(new Error("read"));
+        fr.readAsDataURL(pdfBlob);
+      });
+      const res = await fetch("/api/manager/private-quotations/share", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ to, customerName: name.trim(), refNo, pdfBase64: dataUrl.split(",")[1] ?? "" }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) throw new Error(json?.error || "Couldn't send the e-mail");
+      setShareMsg(
+        json.simulated
+          ? { type: "warn", text: "E-mail is not set up on this server (development), so nothing was really sent." }
+          : { type: "ok", text: `Quotation ${refNo} was sent to ${to}` }
+      );
+    } catch (e) {
+      setShareMsg({ type: "error", text: e instanceof Error && e.message !== "read" ? e.message : "Couldn't send the e-mail" });
+    } finally {
+      setSharing(false);
+    }
+  };
+
   /* ── running summary (the total builds up as the steps are completed) ── */
 
-  const runningTotal = calc.subtotal + (step >= 4 ? calc.sscl : 0) + (step >= 5 ? calc.vat : 0);
+  const runningTotal = testsSubtotal + (step >= ST.TRANSPORT ? transportAmt : 0) + (step >= ST.SSCL ? calc.sscl : 0) + (step >= ST.VAT ? calc.vat : 0);
 
   /* ───────────────────────── render ───────────────────────── */
 
@@ -285,7 +383,7 @@ export default function BillWizard({
         {/* body */}
         <div className="p-5 overflow-y-auto flex-1">
           {/* 1 – customer */}
-          {step === 1 && (
+          {step === ST.CUSTOMER && (
             <div className="max-w-xl space-y-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700">Customer name <span className="text-red-500">*</span></label>
@@ -306,11 +404,26 @@ export default function BillWizard({
                   <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={field} />
                 </div>
               </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">
+                  Customer email <span className="font-medium text-slate-400">(optional)</span>
+                </label>
+                <input
+                  type="email"
+                  inputMode="email"
+                  autoComplete="off"
+                  value={email}
+                  onChange={(e) => { setEmail(e.target.value); setErr(""); }}
+                  placeholder="customer@example.com"
+                  className={field}
+                />
+                <p className="text-[11px] text-slate-500">Used to e-mail the quotation PDF to the customer (the Share button at the end).</p>
+              </div>
             </div>
           )}
 
           {/* 2 – samples */}
-          {step === 2 && (
+          {step === ST.SAMPLES && (
             <div className="max-w-xs space-y-3">
               <label className="text-xs font-semibold text-slate-700">Number of samples <span className="text-red-500">*</span></label>
               <div className="flex items-center gap-2">
@@ -331,7 +444,7 @@ export default function BillWizard({
           )}
 
           {/* 3 – tests */}
-          {step === 3 && (
+          {step === ST.TESTS && (
             <div className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-[220px_1fr] gap-3">
                 <div className="space-y-1.5">
@@ -392,12 +505,47 @@ export default function BillWizard({
             </div>
           )}
 
-          {/* 4 – SSCL */}
-          {step === 4 && (
+          {/* 4 – transport cost */}
+          {step === ST.TRANSPORT && (
             <div className="max-w-md space-y-4">
               <div className="rounded-2xl bg-slate-50 border border-slate-200 px-4 py-3 flex justify-between text-sm">
-                <span className="text-slate-600">Subtotal ({chosen.length} test{chosen.length === 1 ? "" : "s"} × {n} sample{n === 1 ? "" : "s"})</span>
-                <b className="tabular-nums">{money(calc.subtotal)}</b>
+                <span className="text-slate-600">Tests ({chosen.length} test{chosen.length === 1 ? "" : "s"} × {n} sample{n === 1 ? "" : "s"})</span>
+                <b className="tabular-nums">{money(testsSubtotal)}</b>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">
+                  Transport cost <span className="font-medium text-slate-400">(optional)</span>
+                </label>
+                <div className="relative">
+                  <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-500">Rs.</span>
+                  <input
+                    autoFocus
+                    type="number"
+                    inputMode="decimal"
+                    step="0.01"
+                    min={0}
+                    value={transport}
+                    onChange={(e) => { setTransport(e.target.value); setErr(""); }}
+                    placeholder="0.00"
+                    className={`${field} pl-11 text-right tabular-nums`}
+                  />
+                </div>
+                <p className="text-[11px] text-slate-500">Added to the tests. Leave it empty if there is no transport cost. SSCL and VAT are calculated on the total.</p>
+              </div>
+              <div className="rounded-2xl bg-blue-50 border border-blue-100 px-4 py-3 text-sm space-y-1">
+                <div className="flex justify-between"><span className="text-blue-800">Transport cost</span><b className="text-blue-900 tabular-nums">{money(transportAmt)}</b></div>
+                <div className="flex justify-between text-base"><span className="font-bold text-blue-900">Subtotal (tests + transport)</span><b className="text-blue-900 tabular-nums">{money(calc.subtotal)}</b></div>
+              </div>
+            </div>
+          )}
+
+          {/* 5 – SSCL */}
+          {step === ST.SSCL && (
+            <div className="max-w-md space-y-4">
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 px-4 py-3 text-sm space-y-1">
+                <div className="flex justify-between"><span className="text-slate-600">Tests ({chosen.length} × {n} sample{n === 1 ? "" : "s"})</span><b className="tabular-nums">{money(testsSubtotal)}</b></div>
+                {transportAmt > 0 && <div className="flex justify-between"><span className="text-slate-600">Transport cost</span><b className="tabular-nums">{money(transportAmt)}</b></div>}
+                <div className="flex justify-between border-t border-slate-200 pt-1"><span className="text-slate-600">Subtotal</span><b className="tabular-nums">{money(calc.subtotal)}</b></div>
               </div>
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700">SSCL rate (%)</label>
@@ -411,11 +559,11 @@ export default function BillWizard({
             </div>
           )}
 
-          {/* 5 – VAT */}
-          {step === 5 && (
+          {/* 6 – VAT */}
+          {step === ST.VAT && (
             <div className="max-w-md space-y-4">
               <div className="rounded-2xl bg-slate-50 border border-slate-200 px-4 py-3 text-sm space-y-1">
-                <div className="flex justify-between"><span className="text-slate-600">Subtotal</span><b className="tabular-nums">{money(calc.subtotal)}</b></div>
+                <div className="flex justify-between"><span className="text-slate-600">Subtotal{transportAmt > 0 ? " (tests + transport)" : ""}</span><b className="tabular-nums">{money(calc.subtotal)}</b></div>
                 <div className="flex justify-between"><span className="text-slate-600">SSCL</span><b className="tabular-nums">{money(calc.sscl)}</b></div>
                 <div className="flex justify-between border-t border-slate-200 pt-1"><span className="text-slate-600">Subtotal + SSCL</span><b className="tabular-nums">{money(calc.vatBase)}</b></div>
               </div>
@@ -431,8 +579,8 @@ export default function BillWizard({
             </div>
           )}
 
-          {/* 6 – preview */}
-          {step === 6 && (
+          {/* 7 – preview */}
+          {step === ST.PREVIEW && (
             <div ref={previewWrap} className="w-full">
               <div className="mx-auto border border-slate-200 shadow-md bg-white overflow-hidden" style={{ width: A4_W * scale, height: A4_H * scale }}>
                 <div style={{ transform: `scale(${scale})`, transformOrigin: "top left", width: A4_W }}>
@@ -442,19 +590,63 @@ export default function BillWizard({
             </div>
           )}
 
-          {/* 7 – generated PDF */}
-          {step === 7 && pdfUrl && (
-            <iframe ref={pdfFrame} src={pdfUrl} title="Quotation PDF" className="w-full rounded-2xl border border-slate-200" style={{ height: "68vh" }} />
+          {/* 8 – generated PDF (+ share by e-mail) */}
+          {step === ST.PDF && pdfUrl && (
+            <div className="space-y-3">
+              {shareOpen && (
+                <div className="rounded-2xl border border-blue-200 bg-blue-50/60 p-4 space-y-3">
+                  <p className="text-sm font-bold text-blue-900 flex items-center gap-2">
+                    <Mail size={16} /> Send this quotation by e-mail
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="email"
+                      inputMode="email"
+                      autoComplete="off"
+                      value={shareAddr}
+                      onChange={(e) => { setShareTo(e.target.value); setShareMsg(null); }}
+                      onKeyDown={(e) => e.key === "Enter" && !sharing && void sendShare()}
+                      placeholder="customer@example.com"
+                      className={field}
+                    />
+                    <Button
+                      type="button"
+                      onClick={() => void sendShare()}
+                      disabled={sharing}
+                      className="bg-blue-600 hover:bg-blue-700 text-white rounded-full h-11 sm:h-auto px-5 font-semibold cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
+                    >
+                      {sharing ? <Loader2 className="animate-spin h-4 w-4" /> : <Send size={16} />} Send
+                    </Button>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    {email.trim() && shareTo === null ? "This is the e-mail you typed for the customer. " : ""}
+                    The PDF ({refNo}) is attached to the e-mail. The e-mailed copy does not have the signature area (the Senior Chemist line); Print and Download keep it.
+                  </p>
+                  {shareMsg && (
+                    <p
+                      className={`text-xs font-semibold flex items-start gap-1.5 ${
+                        shareMsg.type === "ok" ? "text-emerald-700" : shareMsg.type === "warn" ? "text-amber-700" : "text-red-600"
+                      }`}
+                    >
+                      {shareMsg.type === "ok" ? <Check size={14} className="mt-0.5 shrink-0" /> : <AlertCircle size={14} className="mt-0.5 shrink-0" />}
+                      {shareMsg.text}
+                    </p>
+                  )}
+                </div>
+              )}
+              <iframe ref={pdfFrame} src={pdfUrl} title="Quotation PDF" className="w-full rounded-2xl border border-slate-200" style={{ height: shareOpen ? "52vh" : "68vh" }} />
+            </div>
           )}
         </div>
 
         {/* running total */}
         {step >= 3 && (
           <div className="px-5 py-2 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs flex-shrink-0">
-            <span className="text-slate-500">Subtotal <b className="text-slate-800 tabular-nums">{money(calc.subtotal)}</b></span>
-            {step >= 4 && <span className="text-slate-500">SSCL <b className="text-slate-800 tabular-nums">{money(calc.sscl)}</b></span>}
-            {step >= 5 && <span className="text-slate-500">VAT {vatOk ? vatNum : 0}% <b className="text-slate-800 tabular-nums">{money(calc.vat)}</b></span>}
-            <span className="ml-auto text-sm text-slate-600">{step >= 5 ? "Total" : "Total so far"} <b className="text-base text-slate-900 tabular-nums">{money(round2(runningTotal))}</b></span>
+            <span className="text-slate-500">Tests <b className="text-slate-800 tabular-nums">{money(testsSubtotal)}</b></span>
+            {step >= ST.TRANSPORT && transportAmt > 0 && <span className="text-slate-500">Transport <b className="text-slate-800 tabular-nums">{money(transportAmt)}</b></span>}
+            {step >= ST.SSCL && <span className="text-slate-500">SSCL <b className="text-slate-800 tabular-nums">{money(calc.sscl)}</b></span>}
+            {step >= ST.VAT && <span className="text-slate-500">VAT {vatOk ? vatNum : 0}% <b className="text-slate-800 tabular-nums">{money(calc.vat)}</b></span>}
+            <span className="ml-auto text-sm text-slate-600">{step >= ST.VAT ? "Total" : "Total so far"} <b className="text-base text-slate-900 tabular-nums">{money(round2(runningTotal))}</b></span>
           </div>
         )}
 
@@ -466,7 +658,7 @@ export default function BillWizard({
             </p>
           )}
           <div className="ml-auto flex items-center gap-2">
-            {step === 1 && (
+            {step === ST.CUSTOMER && (
               <Button type="button" onClick={onClose} className="bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-full h-10 px-5 font-semibold cursor-pointer">Cancel</Button>
             )}
             {step > 1 && (
@@ -474,18 +666,27 @@ export default function BillWizard({
                 <ChevronLeft size={16} /> Back
               </Button>
             )}
-            {step < 6 && (
+            {step < ST.PREVIEW && (
               <Button type="button" onClick={next} className="bg-blue-600 hover:bg-blue-700 text-white rounded-full h-10 px-5 font-semibold cursor-pointer flex items-center gap-1">
                 Next <ChevronRight size={16} />
               </Button>
             )}
-            {step === 6 && (
+            {step === ST.PREVIEW && (
               <Button type="button" onClick={next} disabled={generating} className="bg-blue-600 hover:bg-blue-700 text-white rounded-full h-10 px-5 font-semibold cursor-pointer flex items-center gap-2 disabled:opacity-60">
                 {generating ? <Loader2 className="animate-spin h-4 w-4" /> : <FileText size={16} />} Create PDF
               </Button>
             )}
-            {step === 7 && (
+            {step === ST.PDF && (
               <>
+                <Button
+                  type="button"
+                  onClick={() => setShareOpen((o) => !o)}
+                  className={`rounded-full h-10 px-5 font-semibold cursor-pointer flex items-center gap-2 border ${
+                    shareOpen ? "bg-blue-50 border-blue-300 text-blue-700" : "bg-white hover:bg-slate-100 text-slate-800 border-slate-300"
+                  }`}
+                >
+                  <Mail size={16} /> Share
+                </Button>
                 <Button type="button" onClick={print} className="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-full h-10 px-5 font-semibold cursor-pointer flex items-center gap-2">
                   <Printer size={16} /> Print
                 </Button>
@@ -499,9 +700,15 @@ export default function BillWizard({
       </div>
 
       {/* full-size copy of the document used to make the PDF (kept off-screen) */}
-      {step >= 6 && (
+      {step >= ST.PREVIEW && (
         <div style={{ position: "fixed", left: -10000, top: 0, pointerEvents: "none" }} aria-hidden="true">
           <QuotationDoc ref={captureRef} data={docData} />
+        </div>
+      )}
+      {/* e-mail copy: the same document without the signature area */}
+      {step === ST.PDF && shareOpen && (
+        <div style={{ position: "fixed", left: -10000, top: 0, pointerEvents: "none" }} aria-hidden="true">
+          <QuotationDoc ref={shareCaptureRef} data={docData} hideSignature />
         </div>
       )}
     </div>

@@ -1,9 +1,9 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { prisma } from "@/lib/prisma";
-import { expiryState, expiryText, serialCode } from "@/lib/inventory";
+import { equipmentCode, expiryState, expiryText, serialCode } from "@/lib/inventory";
 
-// Public page opened when a chemical batch QR code is scanned (any phone, any scanner app).
+// Public page opened when a chemical batch QR code or an equipment QR code is scanned (any phone, any scanner app).
 // Not inside /dashboard, so no login is needed. The QR holds the batch's random id (UUID, cannot be guessed),
 // and this page reads the CURRENT data from the database, so the status is always up to date.
 // Only the chemical name, expiry date, serial code and expiry status are shown (never quantities or anything else).
@@ -12,7 +12,7 @@ import { expiryState, expiryText, serialCode } from "@/lib/inventory";
 // <BatchDetails />, which is wrapped in <Suspense>. (No `export const dynamic` here: it is not allowed with cacheComponents.)
 
 export const metadata: Metadata = {
-  title: "Chemical Batch | NWSDB",
+  title: "Inventory Item | NWSDB",
   robots: { index: false, follow: false },
 };
 
@@ -28,7 +28,14 @@ async function loadBatch(id: string) {
       where: { id },
       select: { serialNo: true, expiryDate: true, item: { select: { name: true } } },
     });
-    return batch ? { status: "ok" as const, batch } : { status: "notfound" as const };
+    if (batch) return { status: "ok" as const, batch };
+
+    // Not a batch: maybe an equipment item (only items of an "Equipment" category are shown here)
+    const equipment = await prisma.inventoryStockItem.findFirst({
+      where: { id, category: { name: { contains: "equipment", mode: "insensitive" } } },
+      select: { id: true, name: true, model: true, category: { select: { name: true } } },
+    });
+    return equipment ? { status: "equipment" as const, equipment } : { status: "notfound" as const };
   } catch {
     return { status: "error" as const };
   }
@@ -74,12 +81,43 @@ async function BatchDetails({ params }: { params: Promise<{ id: string }> }) {
     );
   }
 
+  if (result.status === "equipment") {
+    const { equipment } = result;
+    return (
+      <div className="p-6 space-y-5">
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Equipment</p>
+          <p className="text-3xl font-extrabold text-slate-900 break-words">{equipment.name}</p>
+        </div>
+
+        {equipment.model && (
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Model</p>
+            <p className="text-2xl font-bold text-slate-900 break-words">{equipment.model}</p>
+          </div>
+        )}
+
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Category</p>
+          <p className="text-base font-semibold text-slate-800">{equipment.category.name}</p>
+        </div>
+
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Equipment code</p>
+          <p className="inline-block mt-1 rounded-xl bg-blue-50 px-3 py-1 text-base font-bold tracking-wider text-blue-700">
+            {equipmentCode(equipment.id)}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (result.status === "notfound") {
     return (
       <div className="p-6 text-center space-y-2">
-        <p className="text-lg font-bold text-slate-900">Batch not found</p>
+        <p className="text-lg font-bold text-slate-900">Item not found</p>
         <p className="text-sm text-slate-500">
-          This batch is no longer in the inventory (it may have been removed), or the QR code is not valid.
+          This item is no longer in the inventory (it may have been removed), or the QR code is not valid.
         </p>
       </div>
     );
@@ -99,13 +137,13 @@ export default function ScanPage({ params }: { params: Promise<{ id: string }> }
       <div className="w-full max-w-sm rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
         <div className="bg-blue-700 px-6 py-4 text-white">
           <p className="text-[11px] font-semibold uppercase tracking-widest text-blue-100">NWSDB · Water Reclamation</p>
-          <p className="text-sm font-bold">Chemical Batch Details</p>
+          <p className="text-sm font-bold">Inventory Item Details</p>
         </div>
 
         <Suspense
           fallback={
             <div className="p-6 text-center">
-              <p className="text-sm text-slate-500">Loading chemical details...</p>
+              <p className="text-sm text-slate-500">Loading details...</p>
             </div>
           }
         >

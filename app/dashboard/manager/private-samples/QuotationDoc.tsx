@@ -16,10 +16,12 @@ export type QuotationData = {
   categoryName: string;
   samples: number;
   lines: { name: string; cost: number }[]; // cost already multiplied by the number of samples
+  transport: number; // transport cost (Rs.), added to the tests before SSCL. 0 = not printed
+  refNo: string; // "Our ref:" e.g. 2027/NW/WR/001
   sscl: number;
   vat: number;
   vatRate: number;
-  subtotal: number;
+  subtotal: number; // tests + transport
   total: number;
 };
 
@@ -31,11 +33,12 @@ const SI = '"Noto Sans Sinhala","Iskoola Pota","Nirmala UI",serif';
 
 const cell: React.CSSProperties = { border: "1px solid #000", padding: "6px 10px", verticalAlign: "top" };
 
-const QuotationDoc = forwardRef<HTMLDivElement, { data: QuotationData }>(function QuotationDoc({ data }, ref) {
+// hideSignature = the copy that is e-mailed: the signature line + the empty space for the office seal are left out
+const QuotationDoc = forwardRef<HTMLDivElement, { data: QuotationData; hideSignature?: boolean }>(function QuotationDoc({ data, hideSignature = false }, ref) {
   const d = data;
   const n = d.lines.length;
   const dateText = d.date ? d.date.replace(/-/g, ".") : "";
-  const year = d.date ? d.date.slice(0, 4) : "";
+  const hasTransport = d.transport > 0;
   const addressLines = d.customer.address.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
   return (
@@ -86,7 +89,7 @@ const QuotationDoc = forwardRef<HTMLDivElement, { data: QuotationData }>(functio
       <div style={{ display: "flex", justifyContent: "space-between", marginTop: 16, fontSize: 14 }}>
         <div>
           <span style={{ fontFamily: SI }}>මගේ අංකය</span> Our ref:{" "}
-          <b>{Q.refPrefix}{year}-………………………</b>
+          <b>{d.refNo || "………………………"}</b>
         </div>
         <div>
           <span style={{ fontFamily: SI }}>දිනය</span> Date: <b>{dateText}</b>
@@ -124,7 +127,7 @@ const QuotationDoc = forwardRef<HTMLDivElement, { data: QuotationData }>(functio
               )}
               <td style={{ ...cell, borderTop: i === 0 ? "1px solid #000" : "none", borderBottom: "none" }}>{formatChem(l.name)}</td>
               {i === 0 && (
-                <td rowSpan={n + 4} style={{ ...cell, textAlign: "center" }}>
+                <td rowSpan={n + 4 + (hasTransport ? 1 : 0)} style={{ ...cell, textAlign: "center" }}>
                   {String(d.samples).padStart(2, "0")}
                 </td>
               )}
@@ -133,6 +136,12 @@ const QuotationDoc = forwardRef<HTMLDivElement, { data: QuotationData }>(functio
               </td>
             </tr>
           ))}
+          {hasTransport && (
+            <tr>
+              <td colSpan={2} style={{ ...cell, borderTop: "1px solid #000" }}>Transport Cost</td>
+              <td style={{ ...cell, textAlign: "right", borderTop: "1px solid #000" }}>{money(d.transport)}</td>
+            </tr>
+          )}
           <tr>
             <td colSpan={2} style={{ ...cell, fontStyle: "italic", borderTop: "1px solid #000" }}>Sub Total</td>
             <td style={{ ...cell, textAlign: "right" }}>{money(d.subtotal)}</td>
@@ -154,14 +163,16 @@ const QuotationDoc = forwardRef<HTMLDivElement, { data: QuotationData }>(functio
 
       <p style={{ margin: "10px 0 0" }}>{Q.payNote}</p>
 
-      {/* signature + empty space for the office seal */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 36 }}>
-        <div style={{ fontWeight: 700 }}>
-          <div style={{ borderTop: "1px dotted #000", width: 260, marginBottom: 4 }} />
-          {Q.signTitle}
+      {/* signature + empty space for the office seal (printed / downloaded copy only, not the e-mailed one) */}
+      {!hideSignature && (
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 36 }}>
+          <div style={{ fontWeight: 700 }}>
+            <div style={{ borderTop: "1px dotted #000", width: 260, marginBottom: 4 }} />
+            {Q.signTitle}
+          </div>
+          <div style={{ width: 300, height: 96 }} />
         </div>
-        <div style={{ width: 300, height: 96 }} />
-      </div>
+      )}
 
       {/* footer */}
       <div style={{ marginTop: "auto", paddingTop: 28 }}>
