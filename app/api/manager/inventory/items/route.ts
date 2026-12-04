@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyManagerUser } from "@/lib/managerAuth";
-import { isChemicalCategory, todayDateOnly } from "@/lib/inventory";
+import { isChemicalCategory, todayDateOnly, normalizeExpiryInput } from "@/lib/inventory";
 import { syncExpiryNotifications } from "@/lib/expiryAlerts";
 
 const fail = (error: string, status: number) => NextResponse.json({ success: false, error }, { status });
@@ -43,12 +43,15 @@ function parseLowLevel(raw: unknown): { error: string } | { lowStockLevel: numbe
   return { lowStockLevel: n };
 }
 
-// Expiry date: optional, "YYYY-MM-DD", must not be in the past. Stored as a date-only value (UTC midnight).
+// Expiry date: optional. "YYYY-MM-DD", "YYYY-MM" (= end of that month) or "YYYY" (= end of that year).
+// Must not be in the past. Stored as a date-only value (UTC midnight) = the last day of the period.
 function parseExpiry(raw: unknown): { error: string } | { expiryDate: Date | null } {
   if (raw === undefined || raw === null || raw === "") return { expiryDate: null };
-  if (typeof raw !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { error: "Expiry date is not valid" };
-  const date = new Date(`${raw}T00:00:00.000Z`);
-  if (isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== raw) return { error: "Expiry date is not valid" };
+  if (typeof raw !== "string") return { error: "Expiry date is not valid" };
+  const full = normalizeExpiryInput(raw);
+  if (!full) return { error: "Expiry date is not valid" };
+  const date = new Date(`${full}T00:00:00.000Z`);
+  if (isNaN(date.getTime())) return { error: "Expiry date is not valid" };
   if (date.getTime() < todayDateOnly()) return { error: "Expiry date is already in the past" };
   return { expiryDate: date };
 }
@@ -71,7 +74,8 @@ async function itemTaken(categoryId: string, name: string, model: string, except
 const itemLabel = (name: string, model: string) => (model ? `"${name}" (model ${model})` : `"${name}"`);
 
 // POST: add an item to a category.
-// Chemical category only: an expiry date can be given, which creates the first batch (serial code + QR code).
+// Chemical category: the first batch (serial code + QR code) is created for the stock, with its expiry date,
+// or with NO expiry date when none is given (the QR code is made either way). Quantity 0 = nothing to label yet.
 export async function POST(request: Request) {
   const manager = await verifyManagerUser(request);
   if (!manager) return fail("Unauthorized", 401);
@@ -96,15 +100,16 @@ export async function POST(request: Request) {
       if (parsed.quantity <= 0) return fail("Quantity must be greater than 0 when an expiry date is given", 400);
     }
 
+    const makeBatch = isChemicalCategory(category.name) && parsed.quantity > 0;
     const result = await prisma.$transaction(async (tx) => {
       const item = await tx.inventoryStockItem.create({ data: { ...parsed, lowStockLevel: low.lowStockLevel } });
-      const batch = expiry.expiryDate
+      const batch = makeBatch
         ? await tx.inventoryBatch.create({ data: { itemId: item.id, expiryDate: expiry.expiryDate, quantity: parsed.quantity } })
         : null;
       return { item, batch };
     });
 
-    if (result.batch) await syncExpiryNotifications(true); // the batch may already be inside the 7-day window
+    if (result.batch?.expiryDate) await syncExpiryNotifications(true); // the batch may already be inside the 7-day window
 
     return NextResponse.json(
       {
@@ -121,7 +126,9 @@ export async function POST(request: Request) {
 
 // PUT: edit an item (name, model, quantity, unit, move it to another category, or change its low stock level).
 // lowStockLevel is only updated when it is sent in the body.
-// A chemical that already has expiry batches keeps its quantity (it is the sum of its batches) and stays in its category.
+// A chemical that has batches stays in its category (its QR codes belong to it).
+// A chemical that has batches WITH an expiry date keeps its quantity (it is the sum of its batches).
+// A chemical with only a no-expiry batch can have its quantity corrected: its batch follows it.
 export async function PUT(request: Request) {
   const manager = await verifyManagerUser(request);
   if (!manager) return fail("Unauthorized", 401);
@@ -143,13 +150,14 @@ export async function PUT(request: Request) {
 
     const existing = await prisma.inventoryStockItem.findUnique({
       where: { id },
-      select: { id: true, quantity: true, categoryId: true, _count: { select: { batches: true } } },
+      select: { id: true, quantity: true, categoryId: true, batches: { select: { id: true, expiryDate: true } } },
     });
     if (!existing) return fail("Item not found", 404);
 
-    const hasBatches = existing._count.batches > 0;
+    const hasBatches = existing.batches.length > 0;
+    const hasDatedBatches = existing.batches.some((b) => b.expiryDate !== null);
     if (hasBatches && parsed.categoryId !== existing.categoryId) {
-      return fail("This chemical has expiry batches, so it cannot be moved to another category.", 400);
+      return fail("This chemical has batches (QR codes), so it cannot be moved to another category.", 400);
     }
 
     const category = await prisma.inventoryCategory.findUnique({ where: { id: parsed.categoryId }, select: { id: true, name: true } });
@@ -158,13 +166,21 @@ export async function PUT(request: Request) {
       return fail(`${itemLabel(parsed.name, parsed.model)} already exists in ${category.name}`, 409);
     }
 
-    const updated = await prisma.inventoryStockItem.update({
-      where: { id },
-      data: {
-        ...parsed,
-        quantity: hasBatches ? existing.quantity : parsed.quantity,
-        ...(lowStockLevel !== undefined ? { lowStockLevel } : {}),
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const item = await tx.inventoryStockItem.update({
+        where: { id },
+        data: {
+          ...parsed,
+          quantity: hasDatedBatches ? existing.quantity : parsed.quantity,
+          ...(lowStockLevel !== undefined ? { lowStockLevel } : {}),
+        },
+      });
+      // only a no-expiry batch: it holds all of the stock, so it follows the corrected quantity
+      if (hasBatches && !hasDatedBatches) {
+        await tx.inventoryBatch.updateMany({ where: { itemId: id }, data: { quantity: 0 } });
+        await tx.inventoryBatch.update({ where: { id: existing.batches[0].id }, data: { quantity: parsed.quantity } });
+      }
+      return item;
     });
     return NextResponse.json({ success: true, data: updated }, { status: 200 });
   } catch {
@@ -174,9 +190,10 @@ export async function PUT(request: Request) {
 
 // PATCH { id, addQuantity, expiryDate? }: new stock arrived. The amount is ADDED on top of the current quantity
 // (one atomic increment in the database, so two people restocking at once never overwrite each other).
-// Chemical category + expiry date:
+// Chemical category:
 //   - same expiry date as an existing batch -> added to that batch (same serial code)
 //   - different expiry date                 -> a NEW batch with its own serial code (isNew = true -> QR code)
+//   - NO expiry date                        -> added to the chemical's no-expiry batch (made the first time, isNew = true -> QR code)
 export async function PATCH(request: Request) {
   const manager = await verifyManagerUser(request);
   if (!manager) return fail("Unauthorized", 401);
@@ -206,12 +223,24 @@ export async function PATCH(request: Request) {
     }
 
     const expiryDate = expiry.expiryDate;
+    const chemical = isChemicalCategory(existing.category.name);
     const result = await prisma.$transaction(async (tx) => {
+      // stock that was added before batches existed (no batch holds it yet) goes into the first no-expiry batch
+      const before = await tx.inventoryStockItem.findUnique({ where: { id }, select: { quantity: true, batches: { select: { quantity: true } } } });
       const item = await tx.inventoryStockItem.update({ where: { id }, data: { quantity: { increment: amount } } });
 
       let batch = null;
       let isNew = false;
-      if (expiryDate) {
+      if (chemical && !expiryDate) {
+        const noExpiry = await tx.inventoryBatch.findFirst({ where: { itemId: id, expiryDate: null }, orderBy: { createdAt: "asc" } });
+        if (noExpiry) {
+          batch = await tx.inventoryBatch.update({ where: { id: noExpiry.id }, data: { quantity: { increment: amount } } });
+        } else {
+          const unbatched = (before?.quantity ?? 0) - (before?.batches ?? []).reduce((sum, b) => sum + b.quantity, 0);
+          batch = await tx.inventoryBatch.create({ data: { itemId: id, expiryDate: null, quantity: amount + (unbatched > 1e-9 ? unbatched : 0) } });
+          isNew = true;
+        }
+      } else if (expiryDate) {
         const sameExpiry = await tx.inventoryBatch.findUnique({ where: { itemId_expiryDate: { itemId: id, expiryDate } } });
         if (sameExpiry) {
           batch = await tx.inventoryBatch.update({ where: { id: sameExpiry.id }, data: { quantity: { increment: amount } } });
@@ -223,7 +252,7 @@ export async function PATCH(request: Request) {
       return { item, batch, isNew };
     });
 
-    if (result.batch) await syncExpiryNotifications(true);
+    if (result.batch?.expiryDate) await syncExpiryNotifications(true);
 
     return NextResponse.json(
       {

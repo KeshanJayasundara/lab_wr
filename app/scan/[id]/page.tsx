@@ -84,7 +84,8 @@ async function BatchDetails({ params }: { params: Promise<{ id: string }> }) {
 
   if (result.status === "ok") {
     const { batch } = result;
-    const state = expiryState(batch.expiryDate);
+    const expiry = batch.expiryDate; // null = this chemical has no expiry date
+    const state = expiryState(expiry);
     const badge = BADGE[state];
     return (
       <div className="p-6 space-y-5">
@@ -95,10 +96,19 @@ async function BatchDetails({ params }: { params: Promise<{ id: string }> }) {
 
         <div>
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Expiry date</p>
-          <p className="text-2xl font-bold text-slate-900">{formatDate(batch.expiryDate)}</p>
-          <span className={`inline-block mt-2 rounded-full border px-3 py-1 text-xs font-bold ${badge.cls}`}>
-            {badge.label} · {expiryText(batch.expiryDate)}
-          </span>
+          {expiry ? (
+            <>
+              <p className="text-2xl font-bold text-slate-900">{formatDate(expiry)}</p>
+              <span className={`inline-block mt-2 rounded-full border px-3 py-1 text-xs font-bold ${badge.cls}`}>
+                {badge.label} · {expiryText(expiry)}
+              </span>
+            </>
+          ) : (
+            // no expiry date: the place of the date is left empty
+            <p className="text-2xl font-bold text-slate-900 min-h-[2rem]" aria-label="No expiry date">
+              &nbsp;
+            </p>
+          )}
         </div>
 
         <div>

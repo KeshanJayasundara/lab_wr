@@ -22,6 +22,7 @@ export async function DELETE(request: Request) {
     });
     if (!batch) return fail("Batch not found (it may already be removed)", 404);
 
+    if (!batch.expiryDate) return fail("This batch has no expiry date, so it cannot be removed as expired", 400);
     const state = expiryState(batch.expiryDate);
     if (state === "ok") return fail("Only expired or soon-to-expire batches can be removed", 400);
 
