@@ -5,7 +5,8 @@ import { expiryState, serialCode } from "@/lib/inventory";
 
 const fail = (error: string, status: number) => NextResponse.json({ success: false, error }, { status });
 
-// DELETE ?id=<batchId>: remove ONE chemical batch (an expired / soon-to-expire stock) from the inventory.
+// DELETE ?id=<batchId>: remove ONE chemical batch from the inventory (any batch: expired, expiring soon, still valid
+// or without an expiry date, e.g. a batch that was entered by mistake).
 // Only that batch's quantity is taken off the chemical; its other batches are not touched.
 // The removal is saved in Recent Activity and the batch's expiry notifications are cleared.
 export async function DELETE(request: Request) {
@@ -22,9 +23,9 @@ export async function DELETE(request: Request) {
     });
     if (!batch) return fail("Batch not found (it may already be removed)", 404);
 
-    if (!batch.expiryDate) return fail("This batch has no expiry date, so it cannot be removed as expired", 400);
-    const state = expiryState(batch.expiryDate);
-    if (state === "ok") return fail("Only expired or soon-to-expire batches can be removed", 400);
+    // Why it left the stock (shown in Recent Activity)
+    const state = batch.expiryDate ? expiryState(batch.expiryDate) : "ok";
+    const reason = state === "expired" ? "EXPIRED" : state === "soon" ? "EXPIRING_SOON" : "BATCH_REMOVED";
 
     await prisma.$transaction(async (tx) => {
       await tx.inventoryStockItem.update({
@@ -38,7 +39,7 @@ export async function DELETE(request: Request) {
           categoryName: batch.item.category.name,
           quantity: batch.quantity,
           unit: batch.item.unit,
-          reason: state === "expired" ? "EXPIRED" : "EXPIRING_SOON",
+          reason,
           note: `Batch ${serialCode(batch.serialNo)}`,
           serialNo: batch.serialNo,
           expiryDate: batch.expiryDate,
