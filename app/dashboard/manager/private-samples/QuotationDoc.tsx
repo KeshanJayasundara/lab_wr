@@ -3,12 +3,13 @@
 /**
  * A4 quotation document (NWSDB – Water Reclamation Section format).
  * Inline styles + plain hex colours only, so html2canvas (PDF) renders it exactly like the preview.
+ * The letterhead and the fixed sentences come from the stored format (lib/quotationFormat.ts, edited under Manage Report Formats).
  * The Senior Chemist name / designation is NOT printed: that space is left empty for the office seal.
  */
 
 import { formatChem } from "@/lib/chemFormat";
 import React, { forwardRef } from "react";
-import { QUOTATION as Q } from "@/lib/quotationConfig";
+import { DEFAULT_QUOTATION_FORMAT, fillCategory, type QuotationFormat } from "@/lib/quotationFormat";
 
 export type QuotationData = {
   customer: { name: string; address: string; phone: string };
@@ -34,8 +35,9 @@ const SI = '"Noto Sans Sinhala","Iskoola Pota","Nirmala UI",serif';
 const cell: React.CSSProperties = { border: "1px solid #000", padding: "6px 10px", verticalAlign: "top" };
 
 // hideSignature = the copy that is e-mailed: the signature line + the empty space for the office seal are left out
-const QuotationDoc = forwardRef<HTMLDivElement, { data: QuotationData; hideSignature?: boolean }>(function QuotationDoc({ data, hideSignature = false }, ref) {
+const QuotationDoc = forwardRef<HTMLDivElement, { data: QuotationData; hideSignature?: boolean; fmt?: QuotationFormat }>(function QuotationDoc({ data, hideSignature = false, fmt }, ref) {
   const d = data;
+  const Q = fmt ?? DEFAULT_QUOTATION_FORMAT; // letterhead + fixed text come from Manage Report Formats > Private Sample
   const n = d.lines.length;
   const dateText = d.date ? d.date.replace(/-/g, ".") : "";
   const hasTransport = d.transport > 0;
@@ -104,7 +106,7 @@ const QuotationDoc = forwardRef<HTMLDivElement, { data: QuotationData; hideSigna
       </div>
 
       <div style={{ marginTop: 24, fontWeight: 700, textDecoration: "underline" }}>
-        Quotation for {d.categoryName} Quality Testing
+        {fillCategory(Q.titleText, d.categoryName)}
       </div>
       <p style={{ margin: "10px 0 12px" }}>{Q.intro}</p>
 
@@ -122,7 +124,7 @@ const QuotationDoc = forwardRef<HTMLDivElement, { data: QuotationData; hideSigna
             <tr key={i}>
               {i === 0 && (
                 <td rowSpan={n} style={{ ...cell, width: 150, fontWeight: 700 }}>
-                  Analysis fee for {d.categoryName} sample
+                  {fillCategory(Q.feeLabel, d.categoryName)}
                 </td>
               )}
               <td style={{ ...cell, borderTop: i === 0 ? "1px solid #000" : "none", borderBottom: "none" }}>{formatChem(l.name)}</td>

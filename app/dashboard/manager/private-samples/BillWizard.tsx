@@ -10,7 +10,7 @@
  *  5. SSCL       type the SSCL rate – amount is calculated from (tests + transport)
  *  6. VAT        type the VAT rate – VAT is calculated on (tests + transport + SSCL)
  *  7. Preview    the A4 quotation, with its "Our ref:" number (2027/NW/WR/001)
- *  8. PDF        generated PDF with Share (e-mail) / Download / Print
+ *  8. PDF        generated PDF with Share (e-mail) / Download / Print, plus an editable Word (.docx) copy
  *
  * The total builds up at the bottom while you go through the steps.
  */
@@ -22,6 +22,8 @@ import { X, Check, ChevronLeft, ChevronRight, Loader2, Download, Printer, FileTe
 import { Button } from "@/components/ui/button";
 import { uniqueByParameter, calcQuotation } from "@/lib/privateBilling";
 import QuotationDoc, { A4_W, A4_H, type QuotationData } from "./QuotationDoc";
+import { DEFAULT_QUOTATION_FORMAT, QUOTATION_KEY, type QuotationFormat } from "@/lib/quotationFormat";
+import { makeQuotationDocx, fetchLogoBytes } from "@/lib/quotationDocx";
 
 type Category = { id: string; name: string };
 type SubCategory = { id: string; categoryId: string; name: string };
@@ -75,6 +77,9 @@ export default function BillWizard({
   const [ssclRate, setSsclRate] = useState("2.5");
   const [vatRate, setVatRate] = useState("18");
   // 7 + 8
+  // letterhead + fixed text of the quotation: stored in the database (Manage Report Formats > Private Sample)
+  const [fmt, setFmt] = useState<QuotationFormat>(DEFAULT_QUOTATION_FORMAT);
+  const [wordBusy, setWordBusy] = useState(false);
   const [pdfUrl, setPdfUrl] = useState("");
   const [generating, setGenerating] = useState(false);
   const [refNo, setRefNo] = useState(""); // the "Our ref:" number taken for this quotation (taken once, when the PDF is created)
@@ -145,6 +150,22 @@ export default function BillWizard({
   };
 
   /* ── effects ── */
+
+  // load the stored quotation format (the version in force today) and start SSCL / VAT from its default rates
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/manager/report-formats?key=${QUOTATION_KEY}&use=1`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((j) => {
+        if (cancelled || !j?.success || !j.data?.config) return;
+        const c = j.data.config as QuotationFormat;
+        setFmt(c);
+        setSsclRate((cur) => (cur === "2.5" ? String(c.defaultSsclRate) : cur)); // only if the clerk has not typed another rate yet
+        setVatRate((cur) => (cur === "18" ? String(c.defaultVatRate) : cur));
+      })
+      .catch(() => {}); // offline / not allowed: the built-in default text is used
+    return () => { cancelled = true; };
+  }, []);
 
   // fit the A4 preview into the available width
   useEffect(() => {
@@ -272,6 +293,27 @@ export default function BillWizard({
   const fileName = refNo
     ? `Quotation-${refNo.replace(/\//g, "-")}.pdf`
     : `Quotation-${name.trim().replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "customer"}-${date}.pdf`;
+
+  // editable Word copy of the same quotation (same data + same stored format as the PDF)
+  const downloadWord = async () => {
+    setWordBusy(true);
+    setErr("");
+    try {
+      const blob = await makeQuotationDocx(docData, { fmt, logo: await fetchLogoBytes() });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName.replace(/\.pdf$/i, ".docx");
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch {
+      setErr("Couldn't create the Word file. Try again.");
+    } finally {
+      setWordBusy(false);
+    }
+  };
 
   const download = () => {
     const a = document.createElement("a");
@@ -584,7 +626,7 @@ export default function BillWizard({
             <div ref={previewWrap} className="w-full">
               <div className="mx-auto border border-slate-200 shadow-md bg-white overflow-hidden" style={{ width: A4_W * scale, height: A4_H * scale }}>
                 <div style={{ transform: `scale(${scale})`, transformOrigin: "top left", width: A4_W }}>
-                  <QuotationDoc data={docData} />
+                  <QuotationDoc data={docData} fmt={fmt} />
                 </div>
               </div>
             </div>
@@ -690,6 +732,9 @@ export default function BillWizard({
                 <Button type="button" onClick={print} className="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-full h-10 px-5 font-semibold cursor-pointer flex items-center gap-2">
                   <Printer size={16} /> Print
                 </Button>
+                <Button type="button" onClick={downloadWord} disabled={wordBusy} className="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-full h-10 px-5 font-semibold cursor-pointer flex items-center gap-2 disabled:opacity-60" title="Editable Word file (.docx)">
+                  {wordBusy ? <Loader2 className="animate-spin h-4 w-4" /> : <FileText size={16} />} Word (.docx)
+                </Button>
                 <Button type="button" onClick={download} className="bg-blue-600 hover:bg-blue-700 text-white rounded-full h-10 px-5 font-semibold cursor-pointer flex items-center gap-2">
                   <Download size={16} /> Download PDF
                 </Button>
@@ -702,13 +747,13 @@ export default function BillWizard({
       {/* full-size copy of the document used to make the PDF (kept off-screen) */}
       {step >= ST.PREVIEW && (
         <div style={{ position: "fixed", left: -10000, top: 0, pointerEvents: "none" }} aria-hidden="true">
-          <QuotationDoc ref={captureRef} data={docData} />
+          <QuotationDoc ref={captureRef} data={docData} fmt={fmt} />
         </div>
       )}
       {/* e-mail copy: the same document without the signature area */}
       {step === ST.PDF && shareOpen && (
         <div style={{ position: "fixed", left: -10000, top: 0, pointerEvents: "none" }} aria-hidden="true">
-          <QuotationDoc ref={shareCaptureRef} data={docData} hideSignature />
+          <QuotationDoc ref={shareCaptureRef} data={docData} fmt={fmt} hideSignature />
         </div>
       )}
     </div>

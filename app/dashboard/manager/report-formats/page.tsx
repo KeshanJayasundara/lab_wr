@@ -4,7 +4,9 @@ import { autoLabel } from "@/lib/reportFormatConfig";
 import { matchRowParameter, linkRow, splitSample } from "@/lib/paramMatch";
 import { formatChem } from "@/lib/chemFormat";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Wand2, Search, Info, X, FileSpreadsheet, Download, Loader2, Check, AlertTriangle, RotateCcw, Save, History, Table2, Eye, EyeOff, Plus, Trash2, Undo2, Link2, Link2Off, Calculator } from "lucide-react";
+import QuotationFormatEditor from "./QuotationFormatEditor";
+import { QUOTATION_KEY } from "@/lib/quotationFormat";
+import { Receipt, Wand2, Search, Info, X, FileSpreadsheet, Download, Loader2, Check, AlertTriangle, RotateCcw, Save, History, Table2, Eye, EyeOff, Plus, Trash2, Undo2, Link2, Link2Off, Calculator } from "lucide-react";
 
 const glass =
   "bg-white/40 backdrop-blur-2xl border border-white/60 shadow-[0_8px_32px_rgba(15,23,42,0.10)] ring-1 ring-inset ring-white/40";
@@ -56,9 +58,13 @@ const DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
 
 type Tab = "sheet" | "versions" | "export";
 
+const DAILY = "daily-testing"; // key of the Daily Testing format (the other tab is the Private Sample / quotation format)
+
 export default function ManageReportFormatsPage() {
   const [formats, setFormats] = useState<FormatItem[]>([]);
   const [key, setKey] = useState("");
+  const isQ = key === QUOTATION_KEY; // the Private Sample (billing) tab is open
+  const [qDirty, setQDirty] = useState(false); // unsaved changes in the Private Sample editor
   const [detail, setDetail] = useState<Detail | null>(null);
   const [cfg, setCfg] = useState<Cfg | null>(null);
   const [tab, setTab] = useState<Tab>("sheet");
@@ -128,7 +134,8 @@ export default function ManageReportFormatsPage() {
         const j = await res.json();
         if (!res.ok || !j.success) throw new Error(j.error || "Could not load the report formats.");
         setFormats(j.data);
-        if (j.data[0]) { setKey(j.data[0].key); await load(j.data[0].key); } else setLoading(false);
+        const first = j.data.find((f: FormatItem) => f.key === DAILY) ?? j.data.find((f: FormatItem) => f.key !== QUOTATION_KEY);
+        if (first) { setKey(first.key); await load(first.key); } else setLoading(false);
       } catch (e: any) {
         setError(e.message || "Could not load the report formats."); setLoading(false);
       }
@@ -340,8 +347,10 @@ export default function ManageReportFormatsPage() {
 
   const switchFormat = (k: string) => {
     if (k === key) return;
-    if (dirty && !window.confirm("You have unsaved changes. Switch format and lose them?")) return;
-    setKey(k); load(k);
+    if ((isQ ? qDirty : dirty) && !window.confirm("You have unsaved changes. Switch format and lose them?")) return;
+    setError(""); setNotice(""); setDirty(false); setQDirty(false);
+    setKey(k);
+    if (k !== QUOTATION_KEY) load(k);
   };
 
   const exportNow = async () => {
@@ -414,36 +423,39 @@ export default function ManageReportFormatsPage() {
         </p>
       </div>
 
-      {formats.length > 1 && (
-        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Report formats">
-          {formats.map((f) => (
-            <button key={f.key} role="tab" aria-selected={f.key === key} className={`${btn} ${f.key === key ? "!bg-blue-600 !text-white" : ""}`} onClick={() => switchFormat(f.key)}>
-              {f.name}
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Report formats">
+        {[
+          { k: DAILY, label: "Daily Testing", Icon: FileSpreadsheet },
+          { k: QUOTATION_KEY, label: "Private Sample (Billing)", Icon: Receipt },
+        ].map(({ k, label, Icon }) => (
+          <button key={k} role="tab" aria-selected={k === key} className={`${btn} ${k === key ? "!bg-blue-600 !text-white !border-blue-600" : ""}`} onClick={() => switchFormat(k)}>
+            <Icon size={14} /> {label}
+          </button>
+        ))}
+      </div>
 
-      {error && (
+      {isQ && <QuotationFormatEditor onDirtyChange={setQDirty} />}
+
+      {!isQ && error && (
         <div role="alert" className="flex items-start gap-2 rounded-2xl border border-red-300/60 bg-red-50/80 px-4 py-3 text-xs text-red-700">
           <AlertTriangle size={15} className="mt-0.5 flex-shrink-0" /> <span className="flex-1">{error}</span>
           <button type="button" onClick={() => setError("")} aria-label="Dismiss" className="p-0.5 rounded hover:bg-red-100 cursor-pointer"><X size={14} /></button>
         </div>
       )}
-      {notice && (
+      {!isQ && notice && (
         <div role="status" className="flex items-start gap-2 rounded-2xl border border-emerald-300/60 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-700">
           <Check size={15} className="mt-0.5 flex-shrink-0" /> <span className="flex-1">{notice}</span>
           <button type="button" onClick={() => setNotice("")} aria-label="Dismiss" className="p-0.5 rounded hover:bg-emerald-100 cursor-pointer"><X size={14} /></button>
         </div>
       )}
 
-      {loading && (
+      {!isQ && loading && (
         <div className={`${glass} rounded-3xl p-10 flex items-center justify-center gap-2 text-sm text-slate-600`}>
           <Loader2 className="animate-spin" size={18} /> Loading report format…
         </div>
       )}
 
-      {!loading && detail && cfg && (
+      {!isQ && !loading && detail && cfg && (
         <>
           <div className={`${glass} rounded-3xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3`}>
             <div>
