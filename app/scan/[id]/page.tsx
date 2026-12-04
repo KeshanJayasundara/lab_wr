@@ -104,9 +104,9 @@ async function BatchDetails({ params }: { params: Promise<{ id: string }> }) {
               </span>
             </>
           ) : (
-            // no expiry date: the place of the date is left empty
-            <p className="text-2xl font-bold text-slate-900 min-h-[2rem]" aria-label="No expiry date">
-              &nbsp;
+            // no expiry date: a dash is shown in the place of the date
+            <p className="text-2xl font-bold text-slate-900" aria-label="No expiry date">
+              --
             </p>
           )}
         </div>
