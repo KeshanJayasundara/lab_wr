@@ -44,6 +44,26 @@ const glassField =
 const UNIT_OPTIONS = ["kg", "g", "mg", "L", "mL", "pcs", "Tablet", "Box", "Bottle", "Pack", "Set"];
 const OTHER = "Other";
 
+// Dropdown units = the built-in list + every custom unit already saved on an item, so a unit typed once
+// under "Other..." is offered in the dropdown from then on.
+const unitChoices = (categories: Category[]): string[] => {
+  const seen = new Set(UNIT_OPTIONS.map((u) => u.toLowerCase()));
+  const extra: string[] = [];
+  for (const c of categories) {
+    for (const i of c.items) {
+      const u = (i.unit ?? "").trim();
+      if (u && !seen.has(u.toLowerCase())) {
+        seen.add(u.toLowerCase());
+        extra.push(u);
+      }
+    }
+  }
+  return [...UNIT_OPTIONS, ...extra.sort((a, b) => a.localeCompare(b))];
+};
+
+// A typed custom unit that matches a known unit (any capitalisation) uses the known spelling, so "KG" never makes a second "kg".
+const matchUnit = (typed: string, choices: string[]) => choices.find((u) => u.toLowerCase() === typed.toLowerCase()) ?? typed;
+
 // Quick-pick chemical names for the Add Item form (same list as the Chemical Catalog page).
 // They are typed in plain text; formatChem() shows them in the standard format (H2SO4 -> H₂SO₄).
 const COMMON_CHEMICALS = [
@@ -89,8 +109,8 @@ type ItemForm = { name: string; model: string; categoryId: string; quantity: str
 
 const emptyForm = (categoryId = ""): ItemForm => ({ name: "", model: "", categoryId, quantity: "", unit: "", customUnit: "", lowStockLevel: "", expiryDate: "" });
 
-const toForm = (item: Item): ItemForm => {
-  const known = item.unit === "" || UNIT_OPTIONS.includes(item.unit);
+const toForm = (item: Item, choices: string[] = UNIT_OPTIONS): ItemForm => {
+  const known = item.unit === "" || choices.includes(item.unit);
   return {
     name: item.name,
     model: item.model ?? "",
@@ -125,6 +145,7 @@ const REASON_STYLE: Record<string, { label: string; cls: string }> = {
   OTHER: { label: "Other", cls: "text-slate-700 bg-slate-500/10 border-slate-400/30" },
   EXPIRED: { label: "Expired", cls: "text-purple-700 bg-purple-500/10 border-purple-400/30" },
   EXPIRING_SOON: { label: "Expiring soon", cls: "text-amber-800 bg-amber-400/20 border-amber-400/40" },
+  BATCH_REMOVED: { label: "Batch removed", cls: "text-rose-700 bg-rose-500/10 border-rose-400/30" },
 };
 
 // Today as "YYYY-MM-DD" in the browser's time zone (earliest date the date picker allows)
@@ -133,7 +154,7 @@ const todayInput = () => {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 };
 
-const finalUnit = (f: ItemForm) => (f.unit === OTHER ? f.customUnit.trim() : f.unit);
+const finalUnit = (f: ItemForm, choices: string[] = UNIT_OPTIONS) => (f.unit === OTHER ? matchUnit(f.customUnit.trim(), choices) : f.unit);
 
 const errMsg = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 
@@ -495,6 +516,7 @@ function ItemFields({
 }) {
   // Edit pop-up: the low stock level stays read-only until the manager presses "Change"
   const [changeLow, setChangeLow] = useState(false);
+  const unitList = useMemo(() => unitChoices(categories), [categories]);
 
   return (
     <div className="space-y-4">
@@ -591,7 +613,7 @@ function ItemFields({
             onChange={(v) => setForm({ ...form, unit: v })}
             options={[
               { value: "", label: "No unit" },
-              ...UNIT_OPTIONS.map((u) => ({ value: u, label: u })),
+              ...unitList.map((u) => ({ value: u, label: u })),
               { value: OTHER, label: "Other..." },
             ]}
             placeholder="Select unit..."
@@ -761,6 +783,8 @@ export default function InventoryManagementPage() {
     return json;
   };
 
+  const units = useMemo(() => unitChoices(categories), [categories]);
+
   const isChemicalId = (categoryId: string) => isChemicalCategory(categories.find((c) => c.id === categoryId)?.name ?? "");
 
   const isEquipmentId = (categoryId: string) => isEquipmentCategory(categories.find((c) => c.id === categoryId)?.name ?? "");
@@ -793,6 +817,7 @@ export default function InventoryManagementPage() {
     if (!f.categoryId) return "Please select a category";
     if (!f.name.trim()) return "Please enter the item name";
     if (f.quantity === "" || isNaN(Number(f.quantity)) || Number(f.quantity) < 0) return "Please enter a valid quantity";
+    if (f.unit === OTHER && !f.customUnit.trim()) return "Please type the custom unit (or choose a unit from the list)";
     if (f.lowStockLevel !== "" && (isNaN(Number(f.lowStockLevel)) || Number(f.lowStockLevel) < 0)) return "Low stock level must be a valid number";
     if (f.expiryDate && !normalizeExpiryInput(f.expiryDate)) return "Please complete the expiry date (choose the month and type a 4-digit year)";
     return "";
@@ -803,13 +828,27 @@ export default function InventoryManagementPage() {
     const problem = validateItem(itemForm);
     if (problem) return setToast({ message: problem, type: "error" });
 
-    // Same item already in this category (same name AND same model)? Then the quantity is added to the stock it already has.
+    // Same item already in this category (same name AND same model)? Then the quantity is added straight to the stock it
+    // already has (no pop-up). A chemical with a new expiry date gets a new batch; the same expiry date joins that batch.
     // Same name with a different model is a separate item.
     const existing = categories
       .find((c) => c.id === itemForm.categoryId)
       ?.items.find((i) => norm(i.name) === norm(itemForm.name) && norm(i.model) === norm(itemForm.model));
     if (existing) {
-      setRestock({ item: existing, amount: itemForm.quantity, expiryDate: isChemicalId(itemForm.categoryId) ? itemForm.expiryDate : "", fromAdd: true });
+      // The quantity is added to the existing stock, so it must be in the unit that stock already uses
+      const typedUnit = finalUnit(itemForm, units);
+      if (typedUnit && typedUnit.toLowerCase() !== existing.unit.toLowerCase()) {
+        return setToast({
+          message: `${formatChem(existing.name)} is already stored in ${existing.unit ? formatUnit(existing.unit) : "no unit"}. Enter the quantity in the same unit, or change the unit with Edit first.`,
+          type: "error",
+        });
+      }
+      setSavingItem(true);
+      try {
+        await addStockTo(existing, itemForm.quantity, isChemicalId(itemForm.categoryId) ? itemForm.expiryDate : "", true);
+      } finally {
+        setSavingItem(false);
+      }
       return;
     }
 
@@ -820,7 +859,7 @@ export default function InventoryManagementPage() {
         model: itemForm.model,
         categoryId: itemForm.categoryId,
         quantity: itemForm.quantity,
-        unit: finalUnit(itemForm),
+        unit: finalUnit(itemForm, units),
         lowStockLevel: itemForm.lowStockLevel,
         expiryDate: isChemicalId(itemForm.categoryId) ? itemForm.expiryDate : "",
       });
@@ -857,7 +896,7 @@ export default function InventoryManagementPage() {
         model: editItem.form.model,
         categoryId: editItem.form.categoryId,
         quantity: editItem.form.quantity,
-        unit: finalUnit(editItem.form),
+        unit: finalUnit(editItem.form, units),
         lowStockLevel: editItem.form.lowStockLevel,
       });
       setEditItem(null);
@@ -871,28 +910,30 @@ export default function InventoryManagementPage() {
     }
   };
 
-  const saveRestock = async () => {
-    if (!restock) return;
-    const amount = Number(restock.amount);
-    if (restock.amount === "" || !Number.isFinite(amount) || amount <= 0) {
-      return setToast({ message: "Enter a quantity greater than 0", type: "error" });
+  // Adds new stock to an existing item (one PATCH). Used by the "Add Stock" pop-up and directly by the "Add Item" button
+  // when the item already exists. Returns true when the stock was added.
+  const addStockTo = async (item: Item, amountText: string, expiryDate: string, fromAdd: boolean): Promise<boolean> => {
+    const amount = Number(amountText);
+    if (amountText === "" || !Number.isFinite(amount) || amount <= 0) {
+      setToast({ message: "Enter a quantity greater than 0", type: "error" });
+      return false;
     }
-    if (isChemicalId(restock.item.categoryId) && restock.expiryDate && !normalizeExpiryInput(restock.expiryDate)) {
-      return setToast({ message: "Please complete the expiry date (choose the month and type a 4-digit year)", type: "error" });
+    if (isChemicalId(item.categoryId) && expiryDate && !normalizeExpiryInput(expiryDate)) {
+      setToast({ message: "Please complete the expiry date (choose the month and type a 4-digit year)", type: "error" });
+      return false;
     }
 
-    setBusy(true);
     try {
-      const chemicalItem = isChemicalId(restock.item.categoryId);
+      const chemicalItem = isChemicalId(item.categoryId);
       const json = await call("/api/manager/inventory/items", "PATCH", {
-        id: restock.item.id,
-        addQuantity: restock.amount,
-        expiryDate: chemicalItem ? restock.expiryDate : "",
+        id: item.id,
+        addQuantity: amountText,
+        expiryDate: chemicalItem ? expiryDate : "",
       });
       const updated = json.data as Item;
-      if (restock.fromAdd) {
-        setItemForm(emptyForm(restock.item.categoryId));
-        setOpenCats((o) => ({ ...o, [restock.item.categoryId]: true }));
+      if (fromAdd) {
+        setItemForm(emptyForm(item.categoryId));
+        setOpenCats((o) => ({ ...o, [item.categoryId]: true }));
       }
       setRestock(null);
       const warn = lowMessage(updated);
@@ -902,13 +943,23 @@ export default function InventoryManagementPage() {
           : ` Added to existing batch ${serialCode(json.batch.serialNo)} (${json.batch.expiryDate ? "same expiry date" : "no expiry date"}).`
         : "";
       setToast({
-        message: `Added ${fmtQty(amount)}${unitText(updated.unit)}. New stock: ${fmtQty(updated.quantity)}${unitText(updated.unit)}.${batchText}${warn ? " " + warn : ""}`,
+        message: `Added ${fmtQty(amount)}${unitText(updated.unit)} to ${formatChem(updated.name)}. New stock: ${fmtQty(updated.quantity)}${unitText(updated.unit)}.${batchText}${warn ? " " + warn : ""}`,
         type: warn ? "warning" : "success",
       });
-      if (json.batch?.isNew) openQr(json.batch, restock.item.name);
+      if (json.batch?.isNew) openQr(json.batch, item.name);
       await load();
+      return true;
     } catch (err) {
       setToast({ message: errMsg(err, "Something went wrong"), type: "error" });
+      return false;
+    }
+  };
+
+  const saveRestock = async () => {
+    if (!restock) return;
+    setBusy(true);
+    try {
+      await addStockTo(restock.item, restock.amount, restock.expiryDate, restock.fromAdd);
     } finally {
       setBusy(false);
     }
@@ -1037,7 +1088,7 @@ export default function InventoryManagementPage() {
       kind: "batch",
       id: b.id,
       label: `${item.name} (${serialCode(b.serialNo)})`,
-      detail: `${fmtQty(b.quantity)}${unitText(item.unit)} (expiry ${formatDateOnly(b.expiryDate)}) will be taken out of the stock. The other batches are not touched.`,
+      detail: `${fmtQty(b.quantity)}${unitText(item.unit)} (${b.expiryDate ? `expiry ${formatDateOnly(b.expiryDate)}` : "no expiry date"}) will be taken out of the stock. The other batches are not touched.`,
     });
 
   // The batches of a chemical, earliest expiry first
@@ -1075,15 +1126,13 @@ export default function InventoryManagementPage() {
                     >
                       <QrCode size={15} />
                     </button>
-                    {st !== "ok" && (
-                      <button
-                        onClick={() => askRemoveBatch(item, b)}
-                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-red-700 bg-red-500/10 hover:bg-red-500/20 transition-all cursor-pointer"
-                        title="Remove this batch from the stock"
-                      >
-                        <Trash2 size={13} /> Remove
-                      </button>
-                    )}
+                    <button
+                      onClick={() => askRemoveBatch(item, b)}
+                      className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 transition-all cursor-pointer"
+                      title="Delete this batch"
+                    >
+                      <Trash2 size={15} />
+                    </button>
                   </div>
                 </li>
               );
@@ -1446,7 +1495,7 @@ export default function InventoryManagementPage() {
                                   </button>
                                 )}
                                 <button
-                                  onClick={() => setEditItem({ id: item.id, form: toForm(item), hasBatches: item.batches.some((b) => b.expiryDate !== null) })}
+                                  onClick={() => setEditItem({ id: item.id, form: toForm(item, units), hasBatches: item.batches.some((b) => b.expiryDate !== null) })}
                                   className="p-2 sm:p-1.5 rounded-lg text-blue-600 hover:bg-blue-500/10 transition-all cursor-pointer"
                                   title="Edit item"
                                 >
@@ -1780,7 +1829,8 @@ export default function InventoryManagementPage() {
         const chemicalRestock = isChemicalId(restock.item.categoryId);
         const afterState = stockState({ quantity: after, lowStockLevel: restock.item.lowStockLevel });
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm" onClick={() => !busy && setRestock(null)}>
+          <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 backdrop-blur-sm" onClick={() => !busy && setRestock(null)}>
+           <div className="flex min-h-full items-center justify-center p-4">
             <div className="w-full max-w-sm rounded-3xl bg-white/95 backdrop-blur-2xl border border-white shadow-2xl p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
               <div className="flex items-center justify-between">
                 <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
@@ -1861,6 +1911,7 @@ export default function InventoryManagementPage() {
                 </Button>
               </div>
             </div>
+           </div>
           </div>
         );
       })()}
