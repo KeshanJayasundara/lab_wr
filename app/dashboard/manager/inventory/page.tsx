@@ -23,20 +23,22 @@ import {
   List as ListIcon,
   AlertTriangle,
   QrCode,
+  CalendarDays,
+  CalendarRange,
+  CalendarClock,
   PackageMinus,
   History,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatChem, formatUnit } from "@/lib/chemFormat";
-import { isChemicalCategory, isEquipmentCategory, equipmentCode, serialCode, expiryState, expiryText, formatDateOnly, EXPIRY_WARN_DAYS } from "@/lib/inventory";
+import { isChemicalCategory, isEquipmentCategory, normalizeExpiryInput, serialCode, expiryState, expiryText, formatDateOnly, EXPIRY_WARN_DAYS } from "@/lib/inventory";
 import BatchQrModal, { QrBatch } from "@/components/manager/BatchQrModal";
-import ExpiryInput from "@/components/manager/ExpiryInput";
 
 const glass =
   "bg-white/40 backdrop-blur-2xl border border-white/60 shadow-[0_8px_32px_rgba(15,23,42,0.10)] ring-1 ring-inset ring-white/40";
 
 const glassField =
-  "w-full px-3.5 py-2.5 rounded-2xl border border-white/70 bg-white/60 backdrop-blur-xl text-base sm:text-sm font-medium text-slate-800 placeholder:text-slate-400 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500/60";
+  "w-full px-3.5 py-2.5 rounded-2xl border border-white/70 bg-white/60 backdrop-blur-xl text-sm font-medium text-slate-800 placeholder:text-slate-400 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500/60";
 
 // Units offered in the dropdown. "Other" lets the manager type any other unit.
 const UNIT_OPTIONS = ["kg", "g", "mg", "L", "mL", "pcs", "Tablet", "Box", "Bottle", "Pack", "Set"];
@@ -57,7 +59,7 @@ const COMMON_CHEMICALS = [
   "Sodium Hypochlorite NaOCl",
 ];
 
-type Batch = { id: string; serialNo: number; expiryDate: string; quantity: number };
+type Batch = { id: string; serialNo: number; expiryDate: string | null; quantity: number }; // expiryDate null = no expiry date
 type Item = {
   id: string;
   name: string;
@@ -123,6 +125,12 @@ const REASON_STYLE: Record<string, { label: string; cls: string }> = {
   OTHER: { label: "Other", cls: "text-slate-700 bg-slate-500/10 border-slate-400/30" },
   EXPIRED: { label: "Expired", cls: "text-purple-700 bg-purple-500/10 border-purple-400/30" },
   EXPIRING_SOON: { label: "Expiring soon", cls: "text-amber-800 bg-amber-400/20 border-amber-400/40" },
+};
+
+// Today as "YYYY-MM-DD" in the browser's time zone (earliest date the date picker allows)
+const todayInput = () => {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 };
 
 const finalUnit = (f: ItemForm) => (f.unit === OTHER ? f.customUnit.trim() : f.unit);
@@ -307,6 +315,169 @@ function GlassSelect({
 }
 
 // Name / category / quantity / unit fields (used by the "Add Item" card and the edit pop-up)
+// ---------------------------------------------------------------
+// Expiry input. Some chemicals print the full date, some only month + year, some only the year.
+//   Full date     -> that exact day
+//   Month & year  -> valid until the END of that month (stored as its last day)
+//   Year only     -> valid until the END of that year (31 Dec)
+// The value stays a plain string: "2027-03-15", "2027-03" or "2027" (the API understands all three).
+// ---------------------------------------------------------------
+type ExpiryMode = "day" | "month" | "year";
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+function ExpiryInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [mode, setMode] = useState<ExpiryMode>("day");
+  const [yy = "", mm = ""] = value.split("-"); // month / year modes only; a half-filled value like "2027-" is allowed while typing
+  const full = normalizeExpiryInput(value);
+
+  const now = new Date();
+  const curYear = now.getFullYear();
+  const curMonth = now.getMonth() + 1;
+  const yearChips = Array.from({ length: 8 }, (_, i) => String(curYear + i));
+
+  const switchMode = (m: ExpiryMode) => {
+    setMode(m);
+    onChange("");
+  };
+  const setYear = (raw: string) => {
+    const y = raw.replace(/\D/g, "").slice(0, 4);
+    onChange(mode === "year" ? y : y || mm ? `${y}-${mm}` : "");
+  };
+  const setMonth = (m: string) => onChange(yy || m ? `${yy}-${m}` : "");
+
+  const options: { m: ExpiryMode; title: string; example: string; icon: React.ReactNode }[] = [
+    { m: "day", title: "Full date", example: "15 Mar 2027", icon: <CalendarDays size={16} /> },
+    { m: "month", title: "Month & year", example: "Mar 2027", icon: <CalendarRange size={16} /> },
+    { m: "year", title: "Year only", example: "2027", icon: <CalendarClock size={16} /> },
+  ];
+
+  // The year picker (tap a year, or type another one) is shared by "Month & year" and "Year only"
+  const yearPicker = (
+    <div>
+      <p className="text-[11px] font-bold text-slate-600 mb-1.5">Year</p>
+      <div className="flex flex-wrap gap-1.5">
+        {yearChips.map((y) => (
+          <button
+            key={y}
+            type="button"
+            onClick={() => setYear(yy === y ? "" : y)}
+            className={`h-8 px-3 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+              yy === y ? "bg-blue-600 border-blue-600 text-white shadow-sm" : "bg-white/70 border-white text-slate-700 hover:border-blue-300"
+            }`}
+          >
+            {y}
+          </button>
+        ))}
+        <input
+          type="text"
+          inputMode="numeric"
+          maxLength={4}
+          value={yearChips.includes(yy) ? "" : yy}
+          onChange={(e) => setYear(e.target.value)}
+          placeholder="Other"
+          aria-label="Type another year"
+          className="h-8 w-20 rounded-lg border border-white bg-white/70 px-2 text-center text-xs font-bold text-slate-700 placeholder:font-medium placeholder:text-slate-400 outline-none focus:border-blue-400"
+        />
+      </div>
+    </div>
+  );
+
+  const hasValue = value !== "" && value !== "-";
+  const summary =
+    mode === "month" && full
+      ? `End of ${MONTH_NAMES[Number(mm) - 1]} ${yy}`
+      : mode === "year" && full
+      ? `End of ${yy}`
+      : mode === "day" && full
+      ? "Exact date"
+      : "";
+
+  return (
+    <div className="rounded-2xl border border-white bg-white/50 p-3 space-y-3">
+      <div>
+        <p className="text-[11px] font-semibold text-slate-600 mb-1.5">How is the expiry written on the bottle?</p>
+        <div className="grid grid-cols-3 gap-2">
+          {options.map((o) => (
+            <button
+              key={o.m}
+              type="button"
+              onClick={() => mode !== o.m && switchMode(o.m)}
+              aria-pressed={mode === o.m}
+              className={`rounded-xl border px-2 py-2 text-left transition-all cursor-pointer ${
+                mode === o.m ? "bg-blue-50 border-blue-500 ring-2 ring-blue-200" : "bg-white/70 border-white hover:border-blue-300"
+              }`}
+            >
+              <span className={`flex items-center gap-1.5 text-[11px] font-bold ${mode === o.m ? "text-blue-700" : "text-slate-700"}`}>
+                {o.icon}
+                {o.title}
+              </span>
+              <span className="block mt-0.5 text-[10px] text-slate-500">e.g. {o.example}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {mode === "day" && <input type="date" min={todayInput()} value={value} onChange={(e) => onChange(e.target.value)} className={glassField} />}
+
+      {mode === "month" && (
+        <div className="space-y-3">
+          {yearPicker}
+          <div>
+            <p className="text-[11px] font-bold text-slate-600 mb-1.5">Month</p>
+            <div className="grid grid-cols-4 gap-1.5">
+              {MONTH_NAMES.map((n, i) => {
+                const m = String(i + 1).padStart(2, "0");
+                const past = yy === String(curYear) && i + 1 < curMonth; // this month is still fine (valid until its last day)
+                return (
+                  <button
+                    key={n}
+                    type="button"
+                    disabled={past}
+                    onClick={() => setMonth(mm === m ? "" : m)}
+                    className={`h-8 rounded-lg text-xs font-bold border transition-all cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                      mm === m ? "bg-blue-600 border-blue-600 text-white shadow-sm" : "bg-white/70 border-white text-slate-700 hover:border-blue-300"
+                    }`}
+                  >
+                    {n.slice(0, 3)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {mode === "year" && yearPicker}
+
+      {/* Result: exactly what will be saved */}
+      {full ? (
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2">
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-emerald-800 flex items-center gap-1.5">
+              <Check size={14} className="shrink-0" /> Expires on {formatDateOnly(full)}
+            </p>
+            {summary && <p className="text-[10px] text-emerald-700/80 mt-0.5">{summary}: valid until that day, expired the day after.</p>}
+          </div>
+          <button type="button" onClick={() => onChange("")} className="shrink-0 text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer">
+            Clear
+          </button>
+        </div>
+      ) : mode !== "day" ? (
+        <p className="text-[11px] text-slate-500">
+          {mode === "month" ? "Choose the year and the month." : "Choose the year."}
+          {hasValue && (
+            <button type="button" onClick={() => onChange("")} className="ml-2 font-semibold text-blue-600 hover:underline cursor-pointer">
+              Clear
+            </button>
+          )}
+        </p>
+      ) : (
+        <p className="text-[11px] text-slate-500">Leave empty if the chemical has no expiry date (the QR code is still created).</p>
+      )}
+    </div>
+  );
+}
+
 function ItemFields({
   form,
   setForm,
@@ -397,7 +568,7 @@ function ItemFields({
         )}
       </div>
 
-      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-3">
         <div>
           <label className="block text-xs font-bold text-slate-700 mb-1.5">Quantity *</label>
           <input
@@ -451,7 +622,10 @@ function ItemFields({
 
       {mode === "add" && chemical && (
         <div>
-          <ExpiryInput value={form.expiryDate} onChange={(v) => setForm({ ...form, expiryDate: v })} className={glassField} />
+          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+            Expiry date <span className="font-medium text-slate-400">(optional)</span>
+          </label>
+          <ExpiryInput value={form.expiryDate} onChange={(v) => setForm({ ...form, expiryDate: v })} />
           <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
             Chemicals are stored in batches. Each expiry date gets its own serial code and QR code.
           </p>
@@ -591,12 +765,12 @@ export default function InventoryManagementPage() {
 
   const isEquipmentId = (categoryId: string) => isEquipmentCategory(categories.find((c) => c.id === categoryId)?.name ?? "");
 
-  const openQr = (b: { id: string; serialNo: number; expiryDate: string }, chemicalName: string) =>
-    setQr({ id: b.id, serialCode: serialCode(b.serialNo), chemical: chemicalName, expiryText: formatDateOnly(b.expiryDate) });
-
-  // Equipment items: one QR code per item (it points to the item itself, there are no expiry batches)
+  // Equipment: one QR code per item (scanning it shows the equipment name + model)
   const openEquipmentQr = (item: { id: string; name: string; model?: string }) =>
-    setQr({ kind: "equipment", id: item.id, serialCode: equipmentCode(item.id), chemical: item.name, model: item.model ?? "", expiryText: "" });
+    setQr({ kind: "equipment", id: item.id, chemical: item.name, model: item.model ?? "", serialCode: "", expiryText: "" });
+
+  const openQr = (b: { id: string; serialNo: number; expiryDate: string | null }, chemicalName: string) =>
+    setQr({ id: b.id, serialCode: serialCode(b.serialNo), chemical: chemicalName, expiryText: b.expiryDate ? formatDateOnly(b.expiryDate) : "", noExpiry: !b.expiryDate });
 
   const addCategory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -620,6 +794,7 @@ export default function InventoryManagementPage() {
     if (!f.name.trim()) return "Please enter the item name";
     if (f.quantity === "" || isNaN(Number(f.quantity)) || Number(f.quantity) < 0) return "Please enter a valid quantity";
     if (f.lowStockLevel !== "" && (isNaN(Number(f.lowStockLevel)) || Number(f.lowStockLevel) < 0)) return "Low stock level must be a valid number";
+    if (f.expiryDate && !normalizeExpiryInput(f.expiryDate)) return "Please complete the expiry date (choose the month and type a 4-digit year)";
     return "";
   };
 
@@ -652,19 +827,15 @@ export default function InventoryManagementPage() {
       setItemForm(emptyForm(itemForm.categoryId)); // keep the category selected for quick multiple entries
       setOpenCats((o) => ({ ...o, [itemForm.categoryId]: true })); // show the new item
       const warn = lowMessage(json.data as Item);
-      const equipmentAdded = !json.batch && isEquipmentId(itemForm.categoryId);
-      const batchText = json.batch
-        ? ` Batch ${serialCode(json.batch.serialNo)} created (QR code ready).`
-        : equipmentAdded
-        ? ` QR code ${equipmentCode(json.data.id)} ready.`
-        : "";
+      const equipmentAdded = isEquipmentId(itemForm.categoryId);
+      const batchText = json.batch ? ` Batch ${serialCode(json.batch.serialNo)} created (QR code ready).` : equipmentAdded ? " QR code ready." : "";
       setToast(
         warn
           ? { message: `Item added.${batchText} ${warn}`, type: "warning" }
           : { message: `Item added successfully.${batchText}`, type: "success" }
       );
       if (json.batch) openQr(json.batch, itemForm.name.trim());
-      else if (equipmentAdded) openEquipmentQr(json.data as Item);
+      else if (equipmentAdded) openEquipmentQr({ id: (json.data as Item).id, name: itemForm.name.trim(), model: itemForm.model.trim() });
       await load();
     } catch (err) {
       setToast({ message: errMsg(err, "Something went wrong"), type: "error" });
@@ -706,6 +877,9 @@ export default function InventoryManagementPage() {
     if (restock.amount === "" || !Number.isFinite(amount) || amount <= 0) {
       return setToast({ message: "Enter a quantity greater than 0", type: "error" });
     }
+    if (isChemicalId(restock.item.categoryId) && restock.expiryDate && !normalizeExpiryInput(restock.expiryDate)) {
+      return setToast({ message: "Please complete the expiry date (choose the month and type a 4-digit year)", type: "error" });
+    }
 
     setBusy(true);
     try {
@@ -725,7 +899,7 @@ export default function InventoryManagementPage() {
       const batchText = json.batch
         ? json.batch.isNew
           ? ` New batch ${serialCode(json.batch.serialNo)} created (QR code ready).`
-          : ` Added to existing batch ${serialCode(json.batch.serialNo)} (same expiry date).`
+          : ` Added to existing batch ${serialCode(json.batch.serialNo)} (${json.batch.expiryDate ? "same expiry date" : "no expiry date"}).`
         : "";
       setToast({
         message: `Added ${fmtQty(amount)}${unitText(updated.unit)}. New stock: ${fmtQty(updated.quantity)}${unitText(updated.unit)}.${batchText}${warn ? " " + warn : ""}`,
@@ -856,7 +1030,7 @@ export default function InventoryManagementPage() {
         i.batches.filter((b) => b.quantity > 0 && expiryState(b.expiryDate) !== "ok").map((b) => ({ item: i, batch: b, categoryName: c.name }))
       )
     )
-    .sort((a, b) => a.batch.expiryDate.localeCompare(b.batch.expiryDate));
+    .sort((a, b) => (a.batch.expiryDate ?? "").localeCompare(b.batch.expiryDate ?? ""));
 
   const askRemoveBatch = (item: Item, b: Batch) =>
     setConfirmDel({
@@ -868,9 +1042,9 @@ export default function InventoryManagementPage() {
 
   // The batches of a chemical, earliest expiry first
   const renderBatches = (item: Item) => {
-    const firstValid = item.batches.find((b) => expiryState(b.expiryDate) !== "expired");
+    const firstValid = item.batches.find((b) => b.expiryDate && expiryState(b.expiryDate) !== "expired"); // only dated batches are "used first"
     return (
-      <div className="px-4 pb-3">
+      <div className="px-3 sm:px-4 pb-3">
         <div className="rounded-2xl bg-white/60 border border-white/80 overflow-hidden">
           <p className="px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-white/50">Batches · earliest expiry is used first</p>
           <ul className="divide-y divide-white/80">
@@ -886,7 +1060,7 @@ export default function InventoryManagementPage() {
                       )}
                     </p>
                     <p className={`text-[11px] font-medium mt-0.5 ${st === "expired" ? "text-red-600" : st === "soon" ? "text-amber-700" : "text-slate-500"}`}>
-                      Expiry {formatDateOnly(b.expiryDate)} · {expiryText(b.expiryDate)}
+                      {b.expiryDate ? `Expiry ${formatDateOnly(b.expiryDate)} · ${expiryText(b.expiryDate)}` : "No expiry date"}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -1024,7 +1198,7 @@ export default function InventoryManagementPage() {
       {/* Step 1 + Step 2 */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Step 1: category */}
-        <form onSubmit={addCategory} className={`${glass} p-4 sm:p-6 rounded-3xl space-y-4`}>
+        <form onSubmit={addCategory} className={`${glass} p-6 rounded-3xl space-y-4`}>
           <h3 className="font-semibold text-base text-slate-900 flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-bold flex items-center justify-center">1</span>
             Add Category
@@ -1032,9 +1206,8 @@ export default function InventoryManagementPage() {
           <p className="text-xs text-slate-600">e.g. Chemicals, Glassware, Equipment, Safety Items</p>
           <p className="text-[11px] text-slate-500 leading-relaxed">
             Items in a category with &quot;Chemical&quot; in its name also get an expiry date, batches, serial codes and QR codes.
-            Items in a category with &quot;Equipment&quot; in its name get a QR code too.
           </p>
-          <div className="flex flex-col sm:flex-row gap-3">
+          <div className="flex gap-3">
             <input
               type="text"
               value={catName}
@@ -1046,7 +1219,7 @@ export default function InventoryManagementPage() {
             <Button
               type="submit"
               disabled={savingCat}
-              className="w-full sm:w-auto justify-center bg-blue-600 hover:bg-blue-700 text-white rounded-2xl h-11 px-5 font-semibold shadow-lg cursor-pointer flex items-center gap-2 flex-shrink-0"
+              className="bg-blue-600 hover:bg-blue-700 text-white rounded-2xl h-11 px-5 font-semibold shadow-lg cursor-pointer flex items-center gap-2 flex-shrink-0"
             >
               {savingCat ? <Loader2 size={16} className="animate-spin" /> : <FolderPlus size={16} />} Add
             </Button>
@@ -1054,7 +1227,7 @@ export default function InventoryManagementPage() {
         </form>
 
         {/* Step 2: item */}
-        <form ref={itemFormRef} onSubmit={addItem} className={`${glass} relative z-20 p-4 sm:p-6 rounded-3xl space-y-4`}>
+        <form ref={itemFormRef} onSubmit={addItem} className={`${glass} relative z-20 p-6 rounded-3xl space-y-4`}>
           <h3 className="font-semibold text-base text-slate-900 flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-bold flex items-center justify-center">2</span>
             Add Item
@@ -1079,7 +1252,7 @@ export default function InventoryManagementPage() {
       </div>
 
       {/* Items, grouped by category */}
-      <div className={`${glass} p-4 sm:p-6 rounded-3xl space-y-5`}>
+      <div className={`${glass} p-3.5 sm:p-6 rounded-3xl space-y-4 sm:space-y-5`}>
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/60 pb-3">
           <h3 className="font-semibold text-base text-slate-900 flex items-center gap-2">
             <Layers size={18} className="text-blue-600" /> Inventory by Category
@@ -1155,11 +1328,11 @@ export default function InventoryManagementPage() {
               const pageGroups = groups.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
               const renderItemRow = (item: Item, child: boolean, dim = false) => (
-                <li key={item.id} className={child ? "relative pl-9 pr-3 py-1.5" : "hover:bg-white/60 transition-colors"}>
+                <li key={item.id} className={child ? "relative pl-6 sm:pl-9 pr-2 sm:pr-3 py-1.5" : "hover:bg-white/60 transition-colors"}>
                 {child && (
                   <>
-                    <span className="absolute left-5 top-0 bottom-0 w-px bg-indigo-300/70" aria-hidden />
-                    <span className="absolute left-5 top-1/2 w-3 h-px bg-indigo-300/70" aria-hidden />
+                    <span className="absolute left-3 sm:left-5 top-0 bottom-0 w-px bg-indigo-300/70" aria-hidden />
+                    <span className="absolute left-3 sm:left-5 top-1/2 w-3 h-px bg-indigo-300/70" aria-hidden />
                   </>
                 )}
                 <div
@@ -1175,9 +1348,9 @@ export default function InventoryManagementPage() {
                 >
                             <div
                               onClick={child ? () => setSelectedModel((cur) => (cur === item.id ? null : item.id)) : undefined}
-                              className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 py-3 pr-3 sm:pr-4 ${child ? "pl-4 cursor-pointer" : "pl-4"}`}
+                              className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 py-3 pr-3 sm:pr-4 pl-3 sm:pl-4 ${child ? "cursor-pointer" : ""}`}
                             >
-                              <div className="min-w-0 sm:flex-1">
+                              <div className="min-w-0">
                                 <p className="text-sm font-semibold text-slate-800 break-words flex flex-wrap items-center gap-2">
                                   {child ? (
                                     <span className="flex items-center gap-2">
@@ -1227,12 +1400,12 @@ export default function InventoryManagementPage() {
                                     className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
                                   >
                                     <ChevronRight size={12} className={`transition-transform ${expanded[item.id] ? "rotate-90" : ""}`} />
-                                    {item.batches.length} {item.batches.length === 1 ? "batch" : "batches"} (expiry dates)
+                                    {item.batches.length} {item.batches.length === 1 ? "batch" : "batches"}{item.batches.some((b) => b.expiryDate) ? " (expiry dates)" : " · QR code"}
                                   </button>
                                 )}
                               </div>
 
-                              <div className="flex items-center justify-between sm:justify-end gap-2 sm:shrink-0" onClick={(e) => e.stopPropagation()}>
+                              <div className="flex w-full sm:w-auto items-center justify-between sm:justify-end gap-2 sm:shrink-0" onClick={(e) => e.stopPropagation()}>
                                 <span
                                   className={`text-sm font-bold tabular-nums whitespace-nowrap px-3 py-1 rounded-xl border ${
                                     stockState(item) === "out"
@@ -1245,7 +1418,7 @@ export default function InventoryManagementPage() {
                                   {fmtQty(item.quantity)}
                                   {item.unit && <span className="text-slate-500 font-semibold"> {formatUnit(item.unit)}</span>}
                                 </span>
-                                <div className="flex items-center gap-0.5 sm:gap-1.5">
+                                <div className="flex items-center gap-0.5 sm:gap-1">
                                 <button
                                   onClick={() => setRestock({ item, amount: "", expiryDate: "", fromAdd: false })}
                                   className="p-2 sm:p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-500/10 transition-all cursor-pointer"
@@ -1253,15 +1426,6 @@ export default function InventoryManagementPage() {
                                 >
                                   <PackagePlus size={15} />
                                 </button>
-                                {isEquipmentId(item.categoryId) && (
-                                  <button
-                                    onClick={() => openEquipmentQr(item)}
-                                    className="p-2 sm:p-1.5 rounded-lg text-indigo-600 hover:bg-indigo-500/10 transition-all cursor-pointer"
-                                    title="QR code"
-                                  >
-                                    <QrCode size={15} />
-                                  </button>
-                                )}
                                 {!isChemicalId(item.categoryId) && (
                                   <button
                                     onClick={() => setRemoveStock({ item, quantity: "", reason: "", note: "" })}
@@ -1272,8 +1436,17 @@ export default function InventoryManagementPage() {
                                     <PackageMinus size={15} />
                                   </button>
                                 )}
+                                {isEquipmentId(item.categoryId) && (
+                                  <button
+                                    onClick={() => openEquipmentQr(item)}
+                                    className="p-2 sm:p-1.5 rounded-lg text-indigo-600 hover:bg-indigo-500/10 transition-all cursor-pointer"
+                                    title="Show QR code"
+                                  >
+                                    <QrCode size={15} />
+                                  </button>
+                                )}
                                 <button
-                                  onClick={() => setEditItem({ id: item.id, form: toForm(item), hasBatches: item.batches.length > 0 })}
+                                  onClick={() => setEditItem({ id: item.id, form: toForm(item), hasBatches: item.batches.some((b) => b.expiryDate !== null) })}
                                   className="p-2 sm:p-1.5 rounded-lg text-blue-600 hover:bg-blue-500/10 transition-all cursor-pointer"
                                   title="Edit item"
                                 >
@@ -1286,11 +1459,11 @@ export default function InventoryManagementPage() {
                                 >
                                   <Trash2 size={15} />
                                 </button>
-                                </div>
+                              </div>
                               </div>
                             </div>
                               {child && selectedModel === item.id && (
-                                <div className="mx-4 mb-3 pt-3 border-t border-indigo-100 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                <div className="mx-3 sm:mx-4 mb-3 pt-3 border-t border-indigo-100 grid grid-cols-2 sm:grid-cols-4 gap-2">
                                   {[
                                     ["Quantity", `${fmtQty(item.quantity)}${unitText(item.unit)}`],
                                     ["Low stock level", item.lowStockLevel > 0 ? `${fmtQty(item.lowStockLevel)}${unitText(item.unit)}` : "Not set"],
@@ -1320,14 +1493,12 @@ export default function InventoryManagementPage() {
                       className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 text-left cursor-pointer"
                     >
                       <ChevronRight size={16} className={`shrink-0 text-slate-500 transition-transform duration-200 ${isOpen ? "rotate-90" : ""}`} />
-                      <span className={`p-2 rounded-xl bg-gradient-to-br ${color} text-white shadow shrink-0`}>
+                      <span className={`hidden sm:inline-flex p-2 rounded-xl bg-gradient-to-br ${color} text-white shadow shrink-0`}>
                         <Folder size={15} />
                       </span>
-                      <span className="min-w-0 flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-3">
-                        <span className="max-w-full font-bold text-sm text-slate-900 truncate">{cat.name}</span>
-                        <span className="text-[11px] font-bold text-blue-700 bg-blue-500/10 px-2.5 py-0.5 rounded-full shrink-0">
-                          {q && groups.length !== total ? `${groups.length} of ${total} items` : plural(total)}
-                        </span>
+                      <span className="font-bold text-sm text-slate-900 truncate">{cat.name}</span>
+                      <span className="text-[11px] font-bold text-blue-700 bg-blue-500/10 px-2.5 py-0.5 rounded-full shrink-0">
+                        {q && groups.length !== total ? `${groups.length} of ${total} items` : plural(total)}
                       </span>
                     </button>
 
@@ -1391,7 +1562,7 @@ export default function InventoryManagementPage() {
                                   }}
                                   className="flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-3 hover:bg-white/60 cursor-pointer"
                                 >
-                                  <div className="min-w-0 flex-1 flex items-start gap-2">
+                                  <div className="min-w-0 flex items-start gap-2">
                                     <ChevronRight size={15} className={`mt-0.5 shrink-0 text-slate-500 transition-transform duration-200 ${gOpen ? "rotate-90" : ""}`} />
                                     <div className="min-w-0">
                                       <p className="text-sm font-semibold text-slate-800 break-words flex flex-wrap items-center gap-2">
@@ -1458,7 +1629,7 @@ export default function InventoryManagementPage() {
       </div>
 
       {/* Recent activity: stock taken out of the inventory (last ACTIVITY_DAYS days) */}
-      <div className={`${glass} p-4 sm:p-6 rounded-3xl space-y-4`}>
+      <div className={`${glass} p-3.5 sm:p-6 rounded-3xl space-y-4`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-white/60 pb-3">
           <h3 className="font-semibold text-base text-slate-900 flex items-center gap-2">
             <History size={18} className="text-blue-600" /> Recent Activity
@@ -1532,7 +1703,6 @@ export default function InventoryManagementPage() {
                               {r.serialNo !== null && ` · ${serialCode(r.serialNo)}`}
                               {r.note && r.serialNo === null && ` · ${r.note}`}
                             </p>
-                            {/* Phones: time and name go under the details (the right column is hidden) */}
                             <p className="sm:hidden text-[11px] text-slate-400 mt-0.5">
                               {new Date(r.createdAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })} · {r.removedBy}
                             </p>
@@ -1660,14 +1830,17 @@ export default function InventoryManagementPage() {
 
               {chemicalRestock && (
                 <div>
-                  <ExpiryInput value={restock.expiryDate} onChange={(v) => setRestock((r) => (r ? { ...r, expiryDate: v } : r))} className={glassField} />
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Expiry date <span className="font-medium text-slate-400">(optional)</span>
+                  </label>
+                  <ExpiryInput value={restock.expiryDate} onChange={(v) => setRestock({ ...restock, expiryDate: v })} />
                   <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
                     {restock.item.batches.length > 0 && (
                       <span className="block font-semibold text-slate-600">
                         Existing: {restock.item.batches.map((b) => `${formatDateOnly(b.expiryDate)} (${serialCode(b.serialNo)})`).join(", ")}
                       </span>
                     )}
-                    Same expiry date as an existing batch: the quantity is added to that batch. A different date creates a new batch with its own serial code and QR code.
+                    Same expiry date as an existing batch: the quantity is added to that batch. A different date creates a new batch with its own serial code and QR code. No expiry date: the quantity goes to the chemical&apos;s no-expiry batch (a QR code is made the first time).
                   </p>
                 </div>
               )}

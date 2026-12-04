@@ -24,6 +24,7 @@ export async function syncExpiryNotifications(force = false) {
     if (batches.length === 0) return;
 
     const rows = batches.flatMap((b) => {
+      if (!b.expiryDate) return []; // a batch without an expiry date never gets an alert
       const days = daysUntil(b.expiryDate);
       const expired = days < 0;
       const type = expired ? "EXPIRY_EXPIRED" : "EXPIRY_SOON";

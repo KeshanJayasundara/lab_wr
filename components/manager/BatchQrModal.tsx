@@ -10,6 +10,7 @@ export type QrBatch = {
   serialCode: string; // CHM-00012 (chemical only)
   chemical: string; // chemical name, or the equipment name
   expiryText: string; // 15 Mar 2027 (chemical only)
+  noExpiry?: boolean; // chemical batch without an expiry date
   kind?: "chemical" | "equipment"; // default: chemical
   model?: string; // equipment model (optional)
 };
@@ -80,7 +81,7 @@ export default function BatchQrModal({ batch, onClose }: { batch: QrBatch; onClo
       : "Batch id is missing, so the QR code cannot be created."
     : isBad(batch.chemical)
     ? `${equipment ? "Equipment" : "Chemical"} name is missing, so the QR code cannot be created.`
-    : !equipment && isBad(batch.expiryText)
+    : !equipment && !batch.noExpiry && isBad(batch.expiryText)
     ? "Expiry date is missing or invalid, so the QR code cannot be created."
     : "";
 
@@ -226,7 +227,7 @@ export default function BatchQrModal({ batch, onClose }: { batch: QrBatch; onClo
           ) : (
             // only for the manager's eyes: the downloaded / printed label has just the QR and the name
             <p className="text-[11px] text-slate-400">
-              {batch.serialCode} · Expiry {batch.expiryText}
+              {batch.serialCode} · {batch.noExpiry ? "No expiry date" : `Expiry ${batch.expiryText}`}
             </p>
           )}
         </div>

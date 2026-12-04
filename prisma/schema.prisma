@@ -410,6 +410,8 @@ model InventoryStockItem {
 // ---------------------------------------------------------------
 // Chemical stock arrives in batches. Same chemical + same expiry date = same batch.
 // A different expiry date = a new batch with its own serial number (-> serial code + QR code).
+// A chemical with NO expiry date has one batch with expiryDate = null (so it gets a QR code too).
+// (Postgres treats NULLs as different in a unique index, so "one no-expiry batch per chemical" is kept by the API.)
 // Item.quantity is the total stock; each batch holds the part of it that has that expiry date.
 // ---------------------------------------------------------------
 model InventoryBatch {
@@ -417,7 +419,7 @@ model InventoryBatch {
   serialNo   Int                @unique @default(autoincrement()) // shown as CHM-00001
   itemId     String
   item       InventoryStockItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
-  expiryDate DateTime           @db.Date
+  expiryDate DateTime?          @db.Date // null = this stock has no expiry date (still gets a serial code + QR code)
   quantity   Float
   createdAt  DateTime           @default(now())
   updatedAt  DateTime           @updatedAt

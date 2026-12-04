@@ -25,7 +25,10 @@ export async function GET(request: Request) {
       prisma.inventoryRemoval.findMany({ where: { createdAt: { gte: since } }, orderBy: { createdAt: "desc" }, take: 200 }),
     ]);
     return NextResponse.json({ success: true, data: categories, removals }, { status: 200 });
-  } catch {
+  } catch (error) {
+    // Written to the server log (Vercel > Logs) so the real reason can be found. Prisma codes: P1001 cannot reach the database,
+    // P2021 table does not exist, P2022 column does not exist (= the database is behind the schema: run `npx prisma db push`)
+    console.error("GET /api/manager/inventory failed:", (error as { code?: string })?.code, error);
     return NextResponse.json({ success: false, error: "Failed to load inventory" }, { status: 500 });
   }
 }
