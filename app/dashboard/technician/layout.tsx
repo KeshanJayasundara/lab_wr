@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { LayoutDashboard, FlaskConical, FileText, AlertTriangle, LogOut, X, Menu } from "lucide-react";
+import { LayoutDashboard, FlaskConical, FileText, AlertTriangle, LogOut, X, Menu, Microscope } from "lucide-react";
 import ProfileModal, { TechnicianProfile } from "@/components/technician/ProfileModal";
 import NotificationBell from "@/components/manager/NotificationBell";
 
@@ -66,6 +66,7 @@ export default function TechnicianLayout({
   const navItems = [
     { name: "Dashboard", href: "/dashboard/technician", icon: LayoutDashboard },
     { name: "Testing", href: "/dashboard/technician/tests", icon: FlaskConical },
+    { name: "Microorganism", href: "/dashboard/technician/microorganism", icon: Microscope },
     { name: "Test History", href: "/dashboard/technician/history", icon: FileText },
     { name: "Breakage & Damage Logs", href: "/dashboard/technician/breakages", icon: AlertTriangle },
   ];

@@ -20,6 +20,7 @@ import {
   Droplets,
   HardHat,
   Package,
+  Microscope,
   X, 
   Menu 
 } from "lucide-react";
@@ -111,6 +112,7 @@ export default function ManagerLayout({
     { name: "Parameter Management", href: "/dashboard/manager/mappings", icon: TestTube2 },
     { name: "Parameter Assign & Add Ranges", href: "/dashboard/manager/ranges", icon: Sliders },
     { name: "Parameter Dosages", href: "/dashboard/manager/parameter-dosages", icon: FlaskConical },
+    { name: "Microorganism", href: "/dashboard/manager/microorganism", icon: Microscope },
     { name: "Private Samples", href: "/dashboard/manager/private-samples", icon: Droplets },
     { name: "Plant Operator", href: "/dashboard/manager/plant-operator", icon: HardHat },
     { name: "Inventory Management", href: "/dashboard/manager/inventory", icon: Package },

@@ -481,3 +481,57 @@ model ReportFormatVersion {
   @@unique([formatId, version])
   @@index([formatId, effectiveFrom])
 }
+
+// ---------------------------------------------------------------
+// Microorganism module
+// Manager: categories + organisms (+ chart colour). Technician: daily sample counts.
+// Percentages are never stored: count / total of that sample, calculated when shown.
+// ---------------------------------------------------------------
+model MicrobeCategory {
+  id        String          @id @default(uuid())
+  name      String          @unique // e.g. "Protozoa"
+  organisms Microorganism[]
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+}
+
+model Microorganism {
+  id         String          @id @default(uuid())
+  name       String          @unique
+  color      String          // "#rrggbb" used in the manager chart
+  isActive   Boolean         @default(true) // false = removed, but old sample counts are kept
+  categoryId String
+  category   MicrobeCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  counts     MicrobeCount[]
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+
+  @@index([categoryId])
+}
+
+// One sample = one day + one sample point ("" = no sample point)
+model MicrobeSample {
+  id          String         @id @default(uuid())
+  date        String         // YYYY-MM-DD (Sri Lanka)
+  samplePoint String         @default("")
+  note        String         @default("")
+  recordedBy  String
+  counts      MicrobeCount[]
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  @@unique([date, samplePoint])
+  @@index([date])
+}
+
+model MicrobeCount {
+  id         String        @id @default(uuid())
+  sampleId   String
+  sample     MicrobeSample @relation(fields: [sampleId], references: [id], onDelete: Cascade)
+  organismId String
+  organism   Microorganism @relation(fields: [organismId], references: [id], onDelete: Restrict)
+  count      Int
+
+  @@unique([sampleId, organismId])
+  @@index([organismId])
+}
