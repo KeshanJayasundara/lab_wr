@@ -1,6 +1,7 @@
 import Link from "next/link";
 import Image from "next/image";
-import { Package, ShieldCheck, ArrowRight, Droplets, MapPin, Phone, Mail, Search } from "lucide-react";
+import TrackReport from "@/components/public/TrackReport";
+import { Package, ShieldCheck, ArrowRight, Droplets, MapPin, Phone, Mail } from "lucide-react";
 
 // Shared "frosted glass" look (same as the dashboards)
 const glass =
@@ -58,12 +59,7 @@ export default function LandingPage() {
                 {link.label}
               </a>
             ))}
-            <Link
-              href="/track"
-              className="text-base font-semibold text-slate-700 hover:text-blue-700 hover:bg-white/60 px-4 py-2 rounded-full transition-all duration-200 hover:-translate-y-0.5"
-            >
-              Track Report
-            </Link>
+            <TrackReport variant="nav" />
           </nav>
 
           <div>
@@ -101,13 +97,7 @@ export default function LandingPage() {
             Login
             <ArrowRight size={20} className="group-hover:translate-x-1 transition-transform" />
           </Link>
-            <Link
-              href="/track"
-              className="group relative flex items-center gap-2 bg-white/70 hover:bg-white/90 backdrop-blur-xl text-blue-700 border border-white/80 px-6 py-3 sm:px-8 sm:py-4 rounded-full font-semibold text-base sm:text-lg transition-all shadow-lg shadow-slate-900/10 ring-1 ring-inset ring-white/60 hover:-translate-y-0.5 active:translate-y-0"
-            >
-              <Search size={20} />
-              Track My Report
-            </Link>
+            <TrackReport variant="hero" />
           </div>
         </div>
       </main>
