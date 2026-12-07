@@ -1,8 +1,9 @@
 "use client";
 
 import { formatChem, formatUnit } from "@/lib/chemFormat";
+import { downloadChartPdf } from "@/lib/chartPdf";
 import React, { useEffect, useRef, useState } from "react";
-import { BarChart3, GitPullRequest, Sliders, Clock, ChevronDown, Check } from "lucide-react";
+import { BarChart3, GitPullRequest, Sliders, Clock, ChevronDown, Check, Sun, Moon, Download } from "lucide-react";
 
 type ChartPoint = {
   time: string;
@@ -311,7 +312,38 @@ const smoothRun = (pts: { x: number; y: number }[]): string => {
   return path + " ";
 };
 
-const statusStyle = (status: string) => {
+// Chart board colours for the two themes
+const CHART_THEMES = {
+  dark: {
+    board: "bg-slate-900/85 text-slate-300 border-white/10 ring-white/10 shadow-[0_20px_60px_rgba(15,23,42,0.35)]",
+    y1: "text-blue-400", y2: "text-purple-400", y1Tick: "text-blue-400/80", y2Tick: "text-purple-400/80",
+    y1Over: "text-blue-300", y2Over: "text-purple-300", y1Limit: "rgba(96,165,250,0.85)", y2Limit: "rgba(192,132,252,0.85)",
+    gridY: "bg-white/15", gridX: "bg-white/10", guide: "bg-white/30",
+    label: "text-slate-400", labelActive: "text-white font-bold", footer: "text-slate-500 border-white/10",
+    button: "bg-white/10 text-slate-100 border-white/20 hover:bg-white/20",
+    tip: "bg-slate-800/95 text-white border-white/20", tipHead: "text-slate-100", tipSub: "text-slate-400",
+    tipY1: "text-blue-300", tipY2: "text-purple-300",
+  },
+  light: {
+    board: "bg-white/90 text-slate-700 border-slate-200 ring-white/60 shadow-[0_8px_32px_rgba(15,23,42,0.10)]",
+    y1: "text-blue-700", y2: "text-purple-700", y1Tick: "text-blue-700", y2Tick: "text-purple-700",
+    y1Over: "text-blue-700", y2Over: "text-purple-700", y1Limit: "rgba(29,78,216,0.85)", y2Limit: "rgba(126,34,206,0.85)",
+    gridY: "bg-slate-900/10", gridX: "bg-slate-900/5", guide: "bg-slate-900/30",
+    label: "text-slate-600", labelActive: "text-slate-900 font-bold", footer: "text-slate-500 border-slate-200",
+    button: "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200",
+    tip: "bg-white/95 text-slate-800 border-slate-200", tipHead: "text-slate-900", tipSub: "text-slate-500",
+    tipY1: "text-blue-700", tipY2: "text-purple-700",
+  },
+};
+const CHART_THEME_KEY = "analytics-chart-theme";
+
+const statusStyle = (status: string, light = false) => {
+  if (light) {
+    if (status === "No data") return "bg-slate-100 text-slate-600 border-slate-300";
+    if (status === "Critical") return "bg-red-100 text-red-700 border-red-300";
+    if (status === "Warning") return "bg-amber-100 text-amber-800 border-amber-300";
+    return "bg-emerald-100 text-emerald-700 border-emerald-300";
+  }
   if (status === "No data") return "bg-slate-500/20 text-slate-300 border-slate-500/40";
   if (status === "Critical") return "bg-red-500/20 text-red-300 border-red-500/40";
   if (status === "Warning") return "bg-amber-500/20 text-amber-300 border-amber-500/40";
@@ -382,6 +414,19 @@ export default function ManagerAnalyticsPage() {
 
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [pinnedIndex, setPinnedIndex] = useState<number | null>(null);
+
+  const [chartTheme, setChartTheme] = useState<keyof typeof CHART_THEMES>("dark");
+  const c = CHART_THEMES[chartTheme];
+
+  // The chosen theme is remembered in this browser
+  useEffect(() => {
+    try { if (localStorage.getItem(CHART_THEME_KEY) === "light") setChartTheme("light"); } catch {}
+  }, []);
+  const toggleChartTheme = () => {
+    const next = chartTheme === "dark" ? "light" : "dark";
+    setChartTheme(next);
+    try { localStorage.setItem(CHART_THEME_KEY, next); } catch {}
+  };
 
   const rangeKey = isCustomMode ? "custom" : RANGE_KEYS[timeDuration] ?? "";
   const customError = !isCustomMode
@@ -560,6 +605,36 @@ export default function ManagerAnalyticsPage() {
     }
     if (count === 0) return null;
     return { latest: latest as number, avg: sum / count, min, max, count, periods, outPeriods };
+  };
+
+  const [exporting, setExporting] = useState(false);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const canExport = !dataLoading && hasAnyData;
+
+  const downloadPdf = async () => {
+    if (!boardRef.current) return;
+    setExporting(true);
+    const summary = (isY1: boolean) => {
+      const name = `${isY1 ? "Y1 (Blue)" : "Y2 (Purple)"}: ${(isY1 ? y1Labels : y2Labels).full}`;
+      const st = seriesStats(isY1);
+      return st
+        ? `${name}  |  Latest ${fmt(st.latest)}, Average ${fmt(st.avg)}, Min ${fmt(st.min)}, Max ${fmt(st.max)}, Readings ${st.count}`
+        : `${name}  |  No readings in this period`;
+    };
+    try {
+      const period = isCustomMode ? `${startDate} → ${endDate}` : timeDuration;
+      await downloadChartPdf({
+        element: boardRef.current,
+        fileName: `analytics-chart_${(isCustomMode ? `${startDate}_to_${endDate}` : timeDuration).replace(/\s+/g, "-")}.pdf`,
+        title: "Analytics & Water Quality Trends",
+        lines: [`Period: ${period}`, summary(true), summary(false)],
+      });
+    } catch (e) {
+      console.error(e);
+      alert("Could not create the PDF. Please try again.");
+    } finally {
+      setExporting(false);
+    }
   };
 
   const renderSeriesCard = (isY1: boolean) => {
@@ -886,11 +961,32 @@ export default function ManagerAnalyticsPage() {
 
         {/* Dual-Axis Visual Board */}
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_20rem] gap-4 sm:gap-5 w-full items-stretch">
-          <div className="w-full bg-slate-900/85 backdrop-blur-2xl rounded-3xl p-3 sm:p-6 relative h-[24rem] sm:h-[21rem] lg:h-auto lg:min-h-[21rem] flex flex-col justify-between text-slate-300 border border-white/10 ring-1 ring-inset ring-white/10 overflow-hidden shadow-[0_20px_60px_rgba(15,23,42,0.35)]">
+          <div ref={boardRef} className={`w-full backdrop-blur-2xl rounded-3xl p-3 sm:p-6 relative h-[24rem] sm:h-[21rem] lg:h-auto lg:min-h-[21rem] flex flex-col justify-between border ring-1 ring-inset overflow-hidden transition-colors ${c.board}`}>
 
-            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-0.5 text-[10px] sm:text-[11px] font-mono text-slate-400 z-10 px-1 sm:px-6">
-              <span className="text-blue-400 font-bold break-words">Y1: {y1Param ? y1Labels.full : "Not selected"} (Blue Series)</span>
-              <span className="text-purple-400 font-bold break-words">Y2: {y2Param ? y2Labels.full : "Not selected"} (Purple Series)</span>
+            <div data-pdf-ignore className="flex justify-end gap-2 z-10 mb-1">
+              <button
+                type="button"
+                onClick={downloadPdf}
+                disabled={!canExport || exporting}
+                className={`flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[28px] rounded-full border text-xs font-semibold cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${c.button}`}
+              >
+                <Download size={14} />
+                {exporting ? "Preparing..." : "PDF"}
+              </button>
+              <button
+                type="button"
+                onClick={toggleChartTheme}
+                aria-label={`Switch chart to ${chartTheme === "dark" ? "light" : "dark"} theme`}
+                className={`flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[28px] rounded-full border text-xs font-semibold cursor-pointer transition-colors ${c.button}`}
+              >
+                {chartTheme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+                {chartTheme === "dark" ? "Light" : "Dark"}
+              </button>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-0.5 text-[10px] sm:text-[11px] font-mono z-10 px-1 sm:px-6">
+              <span className={`font-bold break-words ${c.y1}`}>Y1: {y1Param ? y1Labels.full : "Not selected"} (Blue Series)</span>
+              <span className={`font-bold break-words ${c.y2}`}>Y2: {y2Param ? y2Labels.full : "Not selected"} (Purple Series)</span>
             </div>
 
             <div className="relative flex-1 flex items-center px-8 sm:px-10 my-2">
@@ -898,7 +994,7 @@ export default function ManagerAnalyticsPage() {
                 {y1Axis.ticks.map((t, idx) => (
                   <span
                     key={idx}
-                    className="absolute right-1 -translate-y-1/2 text-[9px] sm:text-[10px] font-mono text-blue-400/80 leading-none"
+                    className={`absolute right-1 -translate-y-1/2 text-[9px] sm:text-[10px] font-mono leading-none ${c.y1Tick}`}
                     style={{ top: `${getPos(t, y1Axis.max, y1Axis.min)}%` }}
                   >
                     {t.toFixed(y1Axis.decimals)}
@@ -910,7 +1006,7 @@ export default function ManagerAnalyticsPage() {
                 {y2Axis.ticks.map((t, idx) => (
                   <span
                     key={idx}
-                    className="absolute left-1 -translate-y-1/2 text-[9px] sm:text-[10px] font-mono text-purple-400/80 leading-none"
+                    className={`absolute left-1 -translate-y-1/2 text-[9px] sm:text-[10px] font-mono leading-none ${c.y2Tick}`}
                     style={{ top: `${getPos(t, y2Axis.max, y2Axis.min)}%` }}
                   >
                     {t.toFixed(y2Axis.decimals)}
@@ -922,7 +1018,7 @@ export default function ManagerAnalyticsPage() {
                 {y1Axis.ticks.map((t, idx) => (
                   <div
                     key={`hg-${idx}`}
-                    className="absolute inset-x-0 h-px bg-white/15"
+                    className={`absolute inset-x-0 h-px ${c.gridY}`}
                     style={{ top: `${getPos(t, y1Axis.max, y1Axis.min)}%` }}
                   >
                     <div className="absolute -left-1.5 w-1.5 h-px bg-blue-400/70" />
@@ -936,14 +1032,14 @@ export default function ManagerAnalyticsPage() {
                   />
                 ))}
 
-                {pointCount > 0 && limitLines(seriesMeta?.y1, y1Axis, "rgba(96,165,250,0.85)", "Y1")}
-                {pointCount > 0 && limitLines(seriesMeta?.y2, y2Axis, "rgba(192,132,252,0.85)", "Y2")}
+                {pointCount > 0 && limitLines(seriesMeta?.y1, y1Axis, c.y1Limit, "Y1")}
+                {pointCount > 0 && limitLines(seriesMeta?.y2, y2Axis, c.y2Limit, "Y2")}
 
                 {currentScatterData.map((_, i) =>
                   i % verticalGridStride === 0 ? (
                     <div
                       key={`vg-${i}`}
-                      className="absolute top-0 bottom-0 w-px bg-white/10"
+                      className={`absolute top-0 bottom-0 w-px ${c.gridX}`}
                       style={{ left: `${getXPercent(i)}%` }}
                     />
                   ) : null
@@ -998,7 +1094,8 @@ export default function ManagerAnalyticsPage() {
 
                 {activeIndex !== null && activePoint && (
                   <div
-                    className="absolute top-0 bottom-0 w-px bg-white/30 z-10"
+                    data-pdf-ignore
+                    className={`absolute top-0 bottom-0 w-px z-10 ${c.guide}`}
                     style={{ left: `${activeLeft}%` }}
                   />
                 )}
@@ -1037,7 +1134,7 @@ export default function ManagerAnalyticsPage() {
                       >
                         <div className={`${dotSize} rounded-full bg-blue-500 border sm:border-2 border-white shadow-lg shadow-blue-500/80 transition-transform ${isActive ? "scale-150" : ""}`} />
                         {pt.y1 > y1Axis.max && (
-                          <span className="absolute -top-3.5 left-1/2 -translate-x-1/2 text-[9px] leading-none text-blue-300">▲</span>
+                          <span className={`absolute -top-3.5 left-1/2 -translate-x-1/2 text-[9px] leading-none ${c.y1Over}`}>▲</span>
                         )}
                       </div>
                       )}
@@ -1049,7 +1146,7 @@ export default function ManagerAnalyticsPage() {
                       >
                         <div className={`${dotSize} rounded-full bg-purple-500 border sm:border-2 border-white shadow-lg shadow-purple-500/80 transition-transform ${isActive ? "scale-150" : ""}`} />
                         {pt.y2 > y2Axis.max && (
-                          <span className="absolute -top-3.5 left-1/2 -translate-x-1/2 text-[9px] leading-none text-purple-300">▲</span>
+                          <span className={`absolute -top-3.5 left-1/2 -translate-x-1/2 text-[9px] leading-none ${c.y2Over}`}>▲</span>
                         )}
                       </div>
                       )}
@@ -1059,17 +1156,18 @@ export default function ManagerAnalyticsPage() {
 
                 {activeIndex !== null && activePoint && (
                   <div
+                    data-pdf-ignore
                     className={`absolute z-50 pointer-events-none ${popupAtBottom ? "bottom-0" : "top-0"}`}
                     style={{ left: `${activeLeft}%`, transform: `translateX(${popupShift}%)` }}
                   >
-                    <div className="w-max max-w-[11.5rem] sm:max-w-[18rem] bg-slate-800/95 backdrop-blur-xl border border-white/20 rounded-xl shadow-xl px-3 py-2 text-[11px] text-white space-y-1.5">
-                      <div className="font-bold text-slate-100 break-words">{activePoint.fullLabel ?? activePoint.time}</div>
+                    <div className={`w-max max-w-[11.5rem] sm:max-w-[18rem] backdrop-blur-xl border rounded-xl shadow-xl px-3 py-2 text-[11px] space-y-1.5 ${c.tip}`}>
+                      <div className={`font-bold break-words ${c.tipHead}`}>{activePoint.fullLabel ?? activePoint.time}</div>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
-                        <span className="text-blue-300">{y1Label}:</span>
+                        <span className={c.tipY1}>{y1Label}:</span>
                         <span className="font-semibold">{activePoint.y1 ?? "No data"}</span>
                         {activePoint.y1 !== null && (activePoint.y1Count ?? 0) > 0 && (
-                          <span className="text-slate-400 text-[10px]">
+                          <span className={`text-[10px] ${c.tipSub}`}>
                             n={activePoint.y1Count}
                             {(activePoint.y1Count ?? 0) > 1 ? ` · min ${activePoint.y1Min} · max ${activePoint.y1Max}` : ""}
                           </span>
@@ -1077,17 +1175,17 @@ export default function ManagerAnalyticsPage() {
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span className="w-2 h-2 rounded-full bg-purple-500 shrink-0" />
-                        <span className="text-purple-300">{y2Label}:</span>
+                        <span className={c.tipY2}>{y2Label}:</span>
                         <span className="font-semibold">{activePoint.y2 ?? "No data"}</span>
                         {activePoint.y2 !== null && (activePoint.y2Count ?? 0) > 0 && (
-                          <span className="text-slate-400 text-[10px]">
+                          <span className={`text-[10px] ${c.tipSub}`}>
                             n={activePoint.y2Count}
                             {(activePoint.y2Count ?? 0) > 1 ? ` · min ${activePoint.y2Min} · max ${activePoint.y2Max}` : ""}
                           </span>
                         )}
                       </div>
                       <div>
-                        <span className={`inline-block px-2 py-0.5 rounded-full border text-[10px] font-semibold ${statusStyle(activePoint.status)}`}>
+                        <span className={`inline-block px-2 py-0.5 rounded-full border text-[10px] font-semibold ${statusStyle(activePoint.status, chartTheme === "light")}`}>
                           {activePoint.status}
                         </span>
                       </div>
@@ -1106,7 +1204,7 @@ export default function ManagerAnalyticsPage() {
                   onMouseLeave={() => setHoverIndex(null)}
                   onClick={() => setPinnedIndex((prev) => (prev === i ? null : i))}
                   className={`absolute top-0 -translate-x-1/2 flex-col items-center leading-tight whitespace-nowrap text-[9px] sm:text-[10px] font-mono cursor-pointer transition-colors ${labelVisibility(i)} ${
-                    activeIndex === i ? "text-white font-bold" : "text-slate-400"
+                    activeIndex === i ? c.labelActive : c.label
                   }`}
                   style={{ left: `${getXPercent(i)}%` }}
                 >
@@ -1116,12 +1214,12 @@ export default function ManagerAnalyticsPage() {
               ))}
             </div>
 
-            <div className="flex flex-wrap justify-between items-center gap-x-4 gap-y-1 text-[10px] font-mono text-slate-500 pt-3 border-t border-white/10 z-10 px-1 sm:px-4">
+            <div className={`flex flex-wrap justify-between items-center gap-x-4 gap-y-1 text-[10px] font-mono pt-3 border-t z-10 px-1 sm:px-4 ${c.footer}`}>
               <span className="break-words">
                 Timeline: {isCustomMode ? `${startDate} → ${endDate}` : timeDuration || "Not selected"}
               </span>
-              <span className="text-blue-400 font-bold">Touch / hover a date for details</span>
-              <span className="hidden sm:inline">{dataLoading ? "Loading..." : seriesMeta ? "Live data" : ""}</span>
+              <span data-pdf-ignore className={`font-bold ${c.y1}`}>Touch / hover a date for details</span>
+              <span data-pdf-ignore className="hidden sm:inline">{dataLoading ? "Loading..." : seriesMeta ? "Live data" : ""}</span>
             </div>
           </div>
 

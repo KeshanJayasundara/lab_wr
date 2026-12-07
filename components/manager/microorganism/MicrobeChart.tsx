@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Search } from "lucide-react";
-import { api, glass, inputClass, btnGhost, GlassDropdown, Spinner } from "@/components/manager/plant/ui";
+import { Download, Moon, Search, Sliders, Sun } from "lucide-react";
+import { api, glass, inputClass, btnGhost, GlassDropdown } from "@/components/manager/plant/ui";
+import { downloadChartPdf } from "@/lib/chartPdf";
 import { addDays, percent, todayColombo } from "@/lib/microbe";
 
 type Day = { date: string; samples: number; total: number; counts: Record<string, number> };
@@ -39,6 +40,48 @@ function axis(maxValue: number, whole: boolean) {
   const ticks: number[] = [];
   for (let i = 0; i * step <= max + 1e-9; i++) ticks.push(Number((i * step).toFixed(6)));
   return { max, ticks };
+}
+
+// Chart board colours for the two themes
+const THEMES = {
+  dark: {
+    board: "bg-slate-900/85 text-slate-300 border-white/10 ring-white/10 shadow-[0_20px_60px_rgba(15,23,42,0.35)]",
+    title: "text-blue-400", count: "text-purple-400", footer: "text-slate-500 border-white/10",
+    button: "bg-white/10 text-slate-100 border-white/20 hover:bg-white/20",
+    grid: "#fff", gridY: 0.15, gridX: 0.1, yText: "#60a5fa", xText: "#94a3b8", subText: "#64748b",
+    guide: "#cbd5e1", over: "#93c5fd", empty: "text-slate-400",
+    tip: "bg-slate-800/95 text-white border-white/20", tipHead: "text-slate-100", tipSub: "text-slate-400",
+  },
+  light: {
+    board: "bg-white/90 text-slate-700 border-slate-200 ring-white/60 shadow-[0_8px_32px_rgba(15,23,42,0.10)]",
+    title: "text-blue-700", count: "text-purple-700", footer: "text-slate-500 border-slate-200",
+    button: "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200",
+    grid: "#0f172a", gridY: 0.12, gridX: 0.07, yText: "#1d4ed8", xText: "#475569", subText: "#64748b",
+    guide: "#475569", over: "#1d4ed8", empty: "text-slate-500",
+    tip: "bg-white/95 text-slate-800 border-slate-200", tipHead: "text-slate-900", tipSub: "text-slate-500",
+  },
+};
+const THEME_KEY = "microbe-chart-theme";
+
+// Axis typed by the user (Auto off). Invalid values fall back to something drawable
+function manualAxis(cfg: { min: string; max: string; step: string }, autoMax: number) {
+  let warning = "";
+  let min = parseFloat(cfg.min);
+  if (!isFinite(min)) { min = 0; warning = "Min must be a number - using 0."; }
+  let max = parseFloat(cfg.max);
+  if (!isFinite(max) || max <= min) {
+    max = autoMax > min ? autoMax : min + 1;
+    warning = warning || "Max must be a number greater than Min.";
+  }
+  let step = parseFloat(cfg.step);
+  if (!isFinite(step) || step <= 0 || (max - min) / step > 10 + 1e-9) {
+    step = (max - min) / 5;
+    warning = warning || "Step must be above 0 with at most 10 intervals - using 5 intervals.";
+  }
+  const ticks: number[] = [];
+  for (let i = 0; min + i * step < max - 1e-9; i++) ticks.push(Number((min + i * step).toFixed(4)));
+  ticks.push(max);
+  return { min, max, step, ticks, warning };
 }
 
 // Smooth line through the points. Monotone cubic: the curve never swings above a peak or below a dip
@@ -123,7 +166,23 @@ export default function MicrobeChart() {
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
   const [hover, setHover] = useState<number | null>(null);
+  const [pinned, setPinned] = useState<number | null>(null); // tapped / clicked date stays open
+  const [yCfg, setYCfg] = useState({ auto: true, min: "0", max: "100", step: "20" });
   const [width, setWidth] = useState(600);
+  const [exporting, setExporting] = useState(false);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const [theme, setTheme] = useState<keyof typeof THEMES>("dark");
+  const c = THEMES[theme];
+
+  // The chosen theme is remembered in this browser
+  useEffect(() => {
+    try { if (localStorage.getItem(THEME_KEY) === "light") setTheme("light"); } catch {}
+  }, []);
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    try { localStorage.setItem(THEME_KEY, next); } catch {}
+  };
   const observer = useRef<ResizeObserver | null>(null);
 
   const boxRef = useCallback((el: HTMLDivElement | null) => {
@@ -151,6 +210,7 @@ export default function MicrobeChart() {
     if (point !== ALL) q.set("point", point === NONE ? "" : point);
     setLoading(true);
     setHover(null);
+    setPinned(null);
     api<Data>(`/api/manager/microorganisms/analytics?${q}`)
       .then((d) => { if (!cancelled) { setData(d); setError(""); } })
       .catch((e) => { if (!cancelled) { setData(null); setError(e.message); } })
@@ -168,24 +228,29 @@ export default function MicrobeChart() {
   const value = (d: Day, id: string) => (metric === "percent" ? percent(d.counts[id] ?? 0, d.total) : d.counts[id] ?? 0);
   const show = (v: number) => (metric === "percent" ? `${v.toFixed(2)}%` : String(v));
 
-  const y = axis(Math.max(0, ...days.flatMap((d) => shown.map((o) => value(d, o.id)))), metric === "count");
+  const autoY = axis(Math.max(0, ...days.flatMap((d) => shown.map((o) => value(d, o.id)))), metric === "count");
+  const y = yCfg.auto
+    ? { min: 0, max: autoY.max, step: autoY.ticks[1] - autoY.ticks[0], ticks: autoY.ticks, warning: "" }
+    : manualAxis(yCfg, autoY.max);
   const plotW = width - PAD.left - PAD.right;
   const plotH = H - PAD.top - PAD.bottom;
   const span = from && to ? time(to) - time(from) : 0;
   const xOf = (d: string) => PAD.left + (span > 0 ? ((time(d) - time(from)) / span) * plotW : plotW / 2);
-  const yOf = (v: number) => PAD.top + plotH - (v / y.max) * plotH;
+  const yOf = (v: number) => PAD.top + plotH - ((v - y.min) / (y.max - y.min)) * plotH;
 
   const xLabels = xTicks(from, to, plotW, phone);
 
-  const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!days.length) return;
+  const nearest = (e: React.MouseEvent<SVGSVGElement>) => {
     const px = e.clientX - e.currentTarget.getBoundingClientRect().left;
     let best = 0;
     days.forEach((d, i) => { if (Math.abs(xOf(d.date) - px) < Math.abs(xOf(days[best].date) - px)) best = i; });
-    setHover(best);
+    return best;
   };
 
-  const active = hover !== null ? days[hover] : null;
+  const activeIndex = hover ?? pinned;
+  const active = activeIndex !== null ? days[activeIndex] ?? null : null;
+  // The tooltip slides with the date, so it always stays inside the chart
+  const activeLeft = active ? (xOf(active.date) / width) * 100 : 0;
 
   const toggle = (ids: string[], visible: boolean) =>
     setHidden((prev) => {
@@ -193,6 +258,30 @@ export default function MicrobeChart() {
       ids.forEach((id) => (visible ? next.delete(id) : next.add(id)));
       return next;
     });
+
+  const canExport = !loading && !error && days.length > 0 && shown.length > 0;
+  const downloadPdf = async () => {
+    if (!boardRef.current) return;
+    setExporting(true);
+    try {
+      await downloadChartPdf({
+        element: boardRef.current,
+        fileName: `microorganism-chart_${from}_to_${to}.pdf`,
+        title: "Microorganism Analysis Chart",
+        lines: [
+          `Period: ${longDay(from)} – ${longDay(to)}`,
+          `Sample point: ${point === ALL ? "All sample points" : point === NONE ? "(No sample point)" : point}`,
+          `Shown as: ${metric === "percent" ? "Percentage of each day's total count" : "Count per day"}`,
+        ],
+        legend: shown.map((o) => ({ label: o.name, color: o.color })),
+      });
+    } catch (e) {
+      console.error(e);
+      alert("Could not create the PDF. Please try again.");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const term = search.trim().toLowerCase();
   const listed = organisms.filter((o) => !term || o.name.toLowerCase().includes(term) || o.category.toLowerCase().includes(term));
@@ -215,7 +304,7 @@ export default function MicrobeChart() {
         </label>
         <label className="text-xs font-semibold text-slate-700 space-y-1">
           <span>Show as</span>
-          <GlassDropdown options={[{ id: "percent", label: "Percentage (%)" }, { id: "count", label: "Count" }]} value={metric} onChange={(v) => setMetric(v as Metric)} />
+          <GlassDropdown options={[{ id: "percent", label: "Percentage (%)" }, { id: "count", label: "Count" }]} value={metric} onChange={(v) => { setMetric(v as Metric); setYCfg((c) => ({ ...c, auto: true })); }} />
         </label>
         <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2">
           <label className="text-xs font-semibold text-slate-700 space-y-1 min-w-0">
@@ -230,64 +319,170 @@ export default function MicrobeChart() {
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_18rem]">
-        <div className={`${glass} rounded-3xl p-3 sm:p-4 min-w-0`}>
-          <div className="flex items-center justify-between gap-2 mb-2 text-xs text-slate-600">
-            <span className="font-semibold">
-              {metric === "percent" ? "Percentage of each day's total count" : "Count per day"}
-              {from && to ? ` · ${longDay(from)} – ${longDay(to)}` : ""}
-            </span>
-            {loading && <Spinner />}
+        <div className="min-w-0 flex flex-col gap-3">
+          {/* Y axis controls (same as Analytics & Trends) */}
+          <div className={`${glass} rounded-2xl p-3 flex flex-wrap items-center gap-2 sm:gap-3`}>
+            <div className="flex items-center gap-2 text-xs font-bold text-blue-700">
+              <Sliders size={14} />
+              <span>Y axis</span>
+            </div>
+            <button
+              type="button"
+              aria-pressed={yCfg.auto}
+              onClick={() => setYCfg(yCfg.auto ? { auto: false, min: String(y.min), max: String(y.max), step: String(y.step) } : { ...yCfg, auto: true })}
+              className={`px-4 min-h-[44px] pointer-fine:min-h-[32px] rounded-full border text-xs font-semibold cursor-pointer transition-all hover:-translate-y-0.5 ${
+                yCfg.auto
+                  ? "bg-gradient-to-r from-blue-500 to-blue-600 text-white border-white/30 shadow-md shadow-blue-500/30"
+                  : "bg-white/60 text-slate-700 border-white/70 hover:bg-white/90"
+              }`}
+            >
+              Auto
+            </button>
+            {(["min", "max", "step"] as const).map((k) => (
+              <label key={k} className="flex items-center gap-1.5 text-xs font-medium text-slate-600 capitalize">
+                {k}
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  disabled={yCfg.auto}
+                  value={yCfg.auto ? String(y[k]) : yCfg[k]}
+                  onChange={(e) => setYCfg({ ...yCfg, [k]: e.target.value })}
+                  className={`${field} !w-24 sm:!w-20 !min-h-[44px] pointer-fine:!min-h-[32px] disabled:opacity-50`}
+                />
+              </label>
+            ))}
+            {y.warning && <p className="w-full text-[11px] font-medium text-amber-700">{y.warning}</p>}
           </div>
-          <div ref={boxRef} className="relative w-full rounded-2xl bg-white/85">
-            <svg width={width} height={H} role="img" aria-label="Microorganism variation chart" onPointerMove={onMove} onPointerDown={onMove} onPointerLeave={(e) => { if (e.pointerType === "mouse") setHover(null); }} className="block max-w-full touch-pan-y">
-              {y.ticks.map((t) => (
-                <g key={t}>
-                  <line x1={PAD.left} x2={width - PAD.right} y1={yOf(t)} y2={yOf(t)} stroke="#e2e8f0" />
-                  <text x={PAD.left - 6} y={yOf(t) + 3} textAnchor="end" fontSize="10" fill="#64748b">{metric === "percent" ? `${t}%` : t}</text>
-                </g>
-              ))}
-              {xLabels.map((t) => (
-                <g key={t.date}>
-                  <line x1={xOf(t.date)} x2={xOf(t.date)} y1={PAD.top} y2={PAD.top + plotH} stroke="#f1f5f9" />
-                  <line x1={xOf(t.date)} x2={xOf(t.date)} y1={PAD.top + plotH} y2={PAD.top + plotH + 4} stroke="#94a3b8" />
-                  <text x={xOf(t.date)} y={PAD.top + plotH + (t.sub ? 15 : 19)} fontSize="10" fill="#64748b" textAnchor="middle">{t.label}</text>
-                  {t.sub && <text x={xOf(t.date)} y={PAD.top + plotH + 27} fontSize="9" fill="#94a3b8" textAnchor="middle">{t.sub}</text>}
-                </g>
-              ))}
-              {active && <line x1={xOf(active.date)} x2={xOf(active.date)} y1={PAD.top} y2={PAD.top + plotH} stroke="#94a3b8" strokeDasharray="4 3" />}
-              {shown.map((o) => (
-                <g key={o.id}>
-                  <path d={curve(days.map((d): [number, number] => [xOf(d.date), yOf(value(d, o.id))]))} fill="none" stroke={o.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-                  {days.map((d, i) => (
-                    (days.length <= 45 || i === hover) && <circle key={d.date} cx={xOf(d.date)} cy={yOf(value(d, o.id))} r={i === hover ? 4.5 : 3} fill={o.color} stroke="#fff" />
+
+          {/* Dark chart board */}
+          <div ref={boardRef} className={`flex-1 min-w-0 backdrop-blur-2xl rounded-3xl p-3 sm:p-6 flex flex-col justify-between gap-2 border ring-1 ring-inset transition-colors ${c.board}`}>
+            <div className="flex flex-wrap justify-between items-center gap-2 text-[10px] sm:text-[11px] font-mono px-1">
+              <span className={`font-bold break-words ${c.title}`}>
+                Y: {metric === "percent" ? "Percentage of each day's total count" : "Count per day"}
+              </span>
+              <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
+                <span className={`font-bold ${c.count}`}>{shown.length} microorganism(s) shown</span>
+                <button
+                  type="button"
+                  data-pdf-ignore
+                  onClick={downloadPdf}
+                  disabled={!canExport || exporting}
+                  className={`flex items-center gap-1.5 px-3 min-h-[44px] pointer-fine:min-h-[30px] rounded-full border font-sans text-xs font-semibold cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${c.button}`}
+                >
+                  <Download size={14} />
+                  {exporting ? "Preparing..." : "PDF"}
+                </button>
+                <button
+                  type="button"
+                  data-pdf-ignore
+                  onClick={toggleTheme}
+                  aria-label={`Switch chart to ${theme === "dark" ? "light" : "dark"} theme`}
+                  className={`flex items-center gap-1.5 px-3 min-h-[44px] pointer-fine:min-h-[30px] rounded-full border font-sans text-xs font-semibold cursor-pointer transition-colors ${c.button}`}
+                >
+                  {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+                  {theme === "dark" ? "Light" : "Dark"}
+                </button>
+              </div>
+            </div>
+
+            <div ref={boxRef} className="relative w-full">
+              <svg
+                width={width}
+                height={H}
+                role="img"
+                aria-label="Microorganism variation chart"
+                fontFamily="ui-monospace, Menlo, Consolas, monospace"
+                onPointerMove={(e) => days.length && setHover(nearest(e))}
+                onPointerLeave={() => setHover(null)}
+                onClick={(e) => {
+                  if (!days.length) return;
+                  const i = nearest(e);
+                  setPinned((prev) => (prev === i ? null : i));
+                }}
+                className="block max-w-full touch-pan-y cursor-crosshair font-mono overflow-visible"
+              >
+                <defs>
+                  <clipPath id="microbe-plot">
+                    <rect x={PAD.left - 9} y={PAD.top - 9} width={Math.max(0, plotW + 18)} height={plotH + 18} />
+                  </clipPath>
+                </defs>
+                {y.ticks.map((t) => (
+                  <g key={t}>
+                    <line x1={PAD.left} x2={width - PAD.right} y1={yOf(t)} y2={yOf(t)} stroke={c.grid} strokeOpacity={c.gridY} />
+                    <line x1={PAD.left - 6} x2={PAD.left} y1={yOf(t)} y2={yOf(t)} stroke={c.yText} strokeOpacity="0.7" />
+                    <text x={PAD.left - 9} y={yOf(t) + 3} textAnchor="end" fontSize="10" fill={c.yText}>{metric === "percent" ? `${t}%` : t}</text>
+                  </g>
+                ))}
+                {xLabels.map((t) => (
+                  <g key={t.date}>
+                    <line x1={xOf(t.date)} x2={xOf(t.date)} y1={PAD.top} y2={PAD.top + plotH} stroke={c.grid} strokeOpacity={c.gridX} />
+                    <text x={xOf(t.date)} y={PAD.top + plotH + (t.sub ? 15 : 19)} fontSize="10" fill={c.xText} textAnchor="middle">{t.label}</text>
+                    {t.sub && <text x={xOf(t.date)} y={PAD.top + plotH + 27} fontSize="9" fill={c.subText} textAnchor="middle">{t.sub}</text>}
+                  </g>
+                ))}
+                {active && <line data-pdf-ignore x1={xOf(active.date)} x2={xOf(active.date)} y1={PAD.top} y2={PAD.top + plotH} stroke={c.guide} strokeOpacity="0.6" strokeDasharray="4 3" />}
+                <g clipPath="url(#microbe-plot)">
+                  {shown.map((o) => (
+                    <g key={o.id}>
+                      <path d={curve(days.map((d): [number, number] => [xOf(d.date), yOf(value(d, o.id))]))} fill="none" stroke={o.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+                      {days.map((d, i) => (
+                        (days.length <= 45 || i === activeIndex) && (
+                          <circle
+                            key={d.date}
+                            cx={xOf(d.date)}
+                            cy={yOf(value(d, o.id))}
+                            r={i === activeIndex ? 7 : days.length > 15 ? 4.5 : 6}
+                            fill={o.color}
+                            stroke="#fff"
+                            strokeWidth="2"
+                          />
+                        )
+                      ))}
+                    </g>
                   ))}
                 </g>
-              ))}
-            </svg>
+                {/* ▲ marks values above a manual Max */}
+                {days.map((d) =>
+                  shown.some((o) => value(d, o.id) > y.max) ? (
+                    <text key={d.date} x={xOf(d.date)} y={PAD.top - 4} textAnchor="middle" fontSize="9" fill={c.over}>▲</text>
+                  ) : null
+                )}
+              </svg>
 
-            {(error || (!loading && days.length === 0) || (days.length > 0 && shown.length === 0)) && (
-              <div style={{ height: H }} className="absolute inset-x-0 top-0 flex items-center justify-center text-center px-6 text-sm font-medium text-slate-500 pointer-events-none">
-                {error || (days.length === 0 ? "No samples recorded in this period" : "Select microorganisms from the list to show them")}
-              </div>
-            )}
+              {(error || (!loading && days.length === 0) || (days.length > 0 && shown.length === 0)) && (
+                <div style={{ height: H }} className={`absolute inset-x-0 top-0 flex items-center justify-center text-center px-6 text-sm font-medium pointer-events-none ${c.empty}`}>
+                  {error || (days.length === 0 ? "No samples recorded in this period" : "Select microorganisms from the list to show them")}
+                </div>
+              )}
 
-            {active && shown.length > 0 && (
-              <div
-                className={`rounded-xl bg-slate-900/90 text-white p-2.5 shadow-xl ${phone ? "mx-2 mb-2 text-xs" : "absolute top-2 z-10 w-56 max-w-[70%] text-[11px] pointer-events-none"}`}
-                style={phone ? undefined : xOf(active.date) > width / 2 ? { left: PAD.left + 4 } : { right: PAD.right + 4 }}
-              >
-                <p className="font-bold">{longDay(active.date)}</p>
-                <p className="text-slate-300 mb-1">{active.samples} sample(s) · total count {active.total}</p>
-                {[...shown].sort((a, b) => value(active, b.id) - value(active, a.id)).slice(0, 12).map((o) => (
-                  <p key={o.id} className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full shrink-0 ring-1 ring-white/60" style={{ background: o.color }} />
-                    <span className="truncate flex-1">{o.name}</span>
-                    <span className="font-semibold">{show(value(active, o.id))}</span>
-                  </p>
-                ))}
-                {shown.length > 12 && <p className="text-slate-400">+ {shown.length - 12} more</p>}
-              </div>
-            )}
+              {active && shown.length > 0 && (
+                <div
+                  data-pdf-ignore
+                  className={phone ? "mt-2" : "absolute top-0 z-10 pointer-events-none"}
+                  style={phone ? undefined : { left: `${activeLeft}%`, transform: `translateX(-${activeLeft}%)` }}
+                >
+                  <div className={`${phone ? "w-full text-xs" : "w-60 text-[11px]"} backdrop-blur-xl border rounded-xl shadow-xl px-3 py-2 space-y-1 ${c.tip}`}>
+                    <p className={`font-bold ${c.tipHead}`}>{longDay(active.date)}</p>
+                    <p className={c.tipSub}>{active.samples} sample(s) · total count {active.total}</p>
+                    {[...shown].sort((a, b) => value(active, b.id) - value(active, a.id)).slice(0, 12).map((o) => (
+                      <p key={o.id} className="flex items-center gap-2">
+                        <span className="w-2 h-2 rounded-full shrink-0 ring-1 ring-white/60" style={{ background: o.color }} />
+                        <span className="truncate flex-1">{o.name}</span>
+                        <span className="font-semibold">{show(value(active, o.id))}</span>
+                      </p>
+                    ))}
+                    {shown.length > 12 && <p className={c.tipSub}>+ {shown.length - 12} more</p>}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className={`flex flex-wrap justify-between items-center gap-x-4 gap-y-1 text-[10px] font-mono pt-3 border-t px-1 ${c.footer}`}>
+              <span>Timeline: {from && to ? `${longDay(from)} → ${longDay(to)}` : "Not selected"}</span>
+              <span data-pdf-ignore className={`font-bold ${c.title}`}>Touch / hover a date for details</span>
+              <span data-pdf-ignore>{loading ? "Loading..." : data ? "Live data" : ""}</span>
+            </div>
           </div>
         </div>
 
