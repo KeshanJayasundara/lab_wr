@@ -34,19 +34,19 @@ const ORDER: Status[] = ["PROCESSING", "PENDING", "COMPLETE"];
 // The message box under the timeline
 const NOTE: Record<Status, { tone: string; icon: typeof Receipt; title: string; text: string }> = {
   PROCESSING: {
-    tone: "bg-amber-50 border-amber-200 text-amber-900",
+    tone: "bg-slate-50 border-slate-200 text-slate-800",
     icon: Clock,
     title: "Your quotation has been issued",
     text: "Please make the payment to the National Water Supply and Drainage Board and submit the receipt, so that we can start your tests.",
   },
   PENDING: {
-    tone: "bg-blue-50 border-blue-200 text-blue-900",
+    tone: "bg-blue-50/70 border-blue-100 text-slate-800",
     icon: FlaskConical,
     title: "Your samples are being tested",
     text: "Our laboratory team is analysing your samples. This page updates automatically, so you can keep it open.",
   },
   COMPLETE: {
-    tone: "bg-emerald-50 border-emerald-200 text-emerald-900",
+    tone: "bg-blue-50/70 border-blue-100 text-slate-800",
     icon: CheckCircle2,
     title: "Your report is ready",
     text: "Please contact the Water Reclamation Section to collect your report.",
@@ -74,7 +74,7 @@ function ResultView({ result, checkedAt, loading, onRefresh, onReset }: { result
         </div>
         <span
           className={`shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold ${
-            finished ? "bg-emerald-100 text-emerald-700" : result.status === "PENDING" ? "bg-blue-100 text-blue-700" : "bg-amber-100 text-amber-700"
+            finished ? "bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-200" : result.status === "PENDING" ? "bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-200" : "bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200"
           }`}
         >
           {finished ? "Ready" : result.status === "PENDING" ? "In progress" : "Awaiting payment"}
@@ -85,7 +85,7 @@ function ResultView({ result, checkedAt, loading, onRefresh, onReset }: { result
       <div className="relative mt-8 mb-2">
         {/* grey line + coloured progress (runs from the 1st circle centre to the 3rd) */}
         <div aria-hidden className="absolute top-[22px] left-[16.667%] right-[16.667%] h-1 rounded-full bg-slate-200">
-          <div className="h-full rounded-full bg-emerald-500 transition-all duration-700" style={{ width: `${progress}%` }} />
+          <div className="h-full rounded-full bg-blue-500 transition-all duration-700" style={{ width: `${progress}%` }} />
         </div>
         <ol className="relative grid grid-cols-3">
           {STEPS.map((st, i) => {
@@ -96,10 +96,10 @@ function ResultView({ result, checkedAt, loading, onRefresh, onReset }: { result
               <li key={st.key} className="flex flex-col items-center text-center px-1" aria-current={state === "current" ? "step" : undefined}>
                 <span
                   className={`relative flex h-11 w-11 items-center justify-center rounded-full ring-4 ring-white transition-colors ${
-                    state === "done" ? "bg-emerald-500 text-white" : state === "current" ? "bg-blue-600 text-white shadow-lg shadow-blue-500/40" : "bg-slate-200 text-slate-400"
+                    state === "done" ? "bg-blue-500 text-white" : state === "current" ? "bg-white text-blue-600 border-2 border-blue-500 shadow-md shadow-blue-500/20" : "bg-slate-100 text-slate-300"
                   }`}
                 >
-                  {state === "current" && <span aria-hidden className="absolute inset-0 rounded-full bg-blue-500/40 animate-ping" />}
+                  {state === "current" && <span aria-hidden className="absolute inset-0 rounded-full bg-blue-400/40 animate-ping" />}
                   <Icon size={20} className="relative" />
                 </span>
                 <p className={`mt-3 text-xs sm:text-sm font-bold leading-snug ${state === "upcoming" ? "text-slate-400" : "text-slate-900"}`}>
@@ -123,18 +123,18 @@ function ResultView({ result, checkedAt, loading, onRefresh, onReset }: { result
       {/* What it means for the customer */}
       <div className={`mt-6 rounded-2xl border px-4 py-4 sm:px-5 ${note.tone}`}>
         <div className="flex items-start gap-3">
-          <NoteIcon size={22} className="shrink-0 mt-0.5" />
+          <span className="shrink-0 mt-0.5 flex h-9 w-9 items-center justify-center rounded-full bg-white text-blue-600 shadow-sm ring-1 ring-blue-100"><NoteIcon size={18} /></span>
           <div className="min-w-0">
-            <p className="font-bold">{note.title}</p>
-            <p className="mt-1 text-sm leading-relaxed opacity-90">{note.text}</p>
+            <p className="font-bold text-slate-900">{note.title}</p>
+            <p className="mt-1 text-sm leading-relaxed text-slate-600">{note.text}</p>
           </div>
         </div>
         {finished && (
           <div className="mt-4 flex flex-col sm:flex-row gap-2.5">
-            <a href={`tel:${phone.replace(/\s+/g, "")}`} className="flex items-center justify-center gap-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 text-sm font-semibold transition">
+            <a href={`tel:${phone.replace(/\s+/g, "")}`} className="flex items-center justify-center gap-2 rounded-full bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 text-sm font-semibold transition">
               <Phone size={16} /> Call {phone}
             </a>
-            <a href={`mailto:${QUOTATION.email}`} className="flex items-center justify-center gap-2 rounded-full bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 px-5 py-2.5 text-sm font-semibold transition min-w-0">
+            <a href={`mailto:${QUOTATION.email}`} className="flex items-center justify-center gap-2 rounded-full bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-5 py-2.5 text-sm font-semibold transition min-w-0">
               <Mail size={16} className="shrink-0" /> <span className="text-xs sm:text-sm break-all sm:break-normal">{QUOTATION.email}</span>
             </a>
           </div>
@@ -146,8 +146,8 @@ function ResultView({ result, checkedAt, loading, onRefresh, onReset }: { result
         <p className="text-xs text-slate-500 flex items-center gap-1.5">
           {!finished && (
             <span className="relative flex h-2 w-2">
-              <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75 animate-ping" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+              <span className="absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-75 animate-ping" />
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-blue-500" />
             </span>
           )}
           {finished ? "Last checked" : "Live"}
