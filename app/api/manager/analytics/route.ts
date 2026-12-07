@@ -57,7 +57,7 @@ const parseYmd = (s: string | null): number | null => {
 };
 
 type Bucket = { time: string; sub?: string; fullLabel: string };
-type Plan = { startLocal: number; bucketMs: number; buckets: Bucket[]; info: string };
+type Plan = { startLocal: number; endLocal?: number; bucketMs: number; buckets: Bucket[]; info: string };
 
 function planHourly(): Plan {
   const thisHour = Math.floor(nowLocal() / HOUR) * HOUR;
@@ -101,7 +101,7 @@ function planDaily(startLocal: number, days: number, infoPrefix: string): Plan {
     bucketDays === 1
       ? `${infoPrefix}, one point per day`
       : `${infoPrefix} - each point is the average of ${bucketDays} days`;
-  return { startLocal, bucketMs: bucketDays * DAY, buckets, info };
+  return { startLocal, endLocal: startLocal + days * DAY, bucketMs: bucketDays * DAY, buckets, info };
 }
 
 // ---- Aggregation helpers -------------------------------------------------
@@ -168,7 +168,7 @@ export async function GET(request: Request) {
       return NextResponse.json({ success: false, error: "Invalid range" }, { status: 400 });
     }
 
-    const endLocal = plan.startLocal + plan.buckets.length * plan.bucketMs;
+    const endLocal = plan.endLocal ?? plan.startLocal + plan.buckets.length * plan.bucketMs;
 
     // 2) Load what we need: the two units' range configs + readings inside the window
     const typeIds = [...new Set([y1TypeId, y2TypeId])];

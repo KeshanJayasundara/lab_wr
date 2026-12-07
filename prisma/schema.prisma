@@ -182,6 +182,40 @@ model QuotationCounter {
   lastNo Int @default(0)
 }
 
+// Private-sample bills (quotations) and how far their tests have come.
+// A row is saved when the bill PDF is created (its ref number is taken at that moment).
+// status: PROCESSING (bill issued) -> PENDING (manager pressed "Start") -> COMPLETE (tests finished)
+model PrivateQuotation {
+  id            String    @id @default(uuid())
+  refNo         String    @unique // e.g. 2027/NW/WR/001 (the "Our ref:" number printed on the bill)
+  year          Int
+  seq           Int       // the running number inside the year (1, 2, 3 ...)
+  customerName  String
+  customerPhone String?
+  customerEmail String?
+  total         Float     // bill total in Rs. (with SSCL + VAT)
+  // what the bill is made of (used by the Report): tests + transport = subtotal, then SSCL and VAT on top
+  category      String?   // price category of the tests, e.g. "Potable Water"
+  samples       Int       @default(1)
+  subtotal      Float     @default(0)
+  transport     Float     @default(0)
+  sscl          Float     @default(0)
+  vat           Float     @default(0)
+  lines         Json?     // [{ name, cost }]: the tests on the bill (cost already x number of samples)
+  billDate      String?   // date printed on the bill, YYYY-MM-DD
+  status        String    @default("PROCESSING")
+  startedAt     DateTime?
+  startedBy     String?
+  completedAt   DateTime?
+  completedBy   String?
+  createdBy     String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([year, seq])
+  @@index([status, createdAt])
+}
+
 model FacilityProfile {
   id             String   @id @default("singleton")
   region         String

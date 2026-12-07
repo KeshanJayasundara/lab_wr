@@ -55,7 +55,8 @@ type OptionParam = {
   unit: string | null;
   standardMin: number | null;
   standardMax: number | null;
-  recordCount: number;
+  recordCount: number; // all time
+  periodCount: number | null; // inside the chosen time period
 };
 type OptionUnit = {
   typeId: string;
@@ -392,10 +393,13 @@ export default function ManagerAnalyticsPage() {
     label: `${u.categoryName} · ${u.name}`,
   }));
 
+  // Reading counts of the chosen period. "key" tells which period they belong to
+  const [periodCounts, setPeriodCounts] = useState<{ key: string; map: Map<string, number> }>({ key: "", map: new Map() });
+
   const paramOptionsFor = (typeId: string): Option[] =>
     (unitsData.find((u) => u.typeId === typeId)?.parameters ?? []).map((p) => ({
       value: p.name,
-      label: `${formatChem(p.name)}${p.unit ? ` (${formatUnit(p.unit)})` : ""} · ${p.recordCount} reading${p.recordCount === 1 ? "" : "s"}`,
+      label: `${formatChem(p.name)}${p.unit ? ` (${formatUnit(p.unit)})` : ""}${countText(typeId, p.name)}`,
       disabled: p.recordCount === 0,
     }));
 
@@ -436,6 +440,33 @@ export default function ManagerAnalyticsPage() {
     : endDate < startDate
     ? "The end date must be on or after the start date."
     : "";
+
+  const periodKey = !rangeKey || customError ? "" : rangeKey === "custom" ? `range=custom&from=${startDate}&to=${endDate}` : `range=${rangeKey}`;
+
+  useEffect(() => {
+    if (!periodKey) return;
+    const ctrl = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(`/api/manager/analytics/options?${periodKey}`, { signal: ctrl.signal });
+        const json = await res.json();
+        if (!res.ok || !json.success) return;
+        const map = new Map<string, number>();
+        for (const u of json.data as OptionUnit[]) for (const p of u.parameters) map.set(`${u.typeId}|${p.name}`, p.periodCount ?? 0);
+        setPeriodCounts({ key: periodKey, map });
+      } catch {
+        // the dropdown just shows no count
+      }
+    })();
+    return () => ctrl.abort();
+  }, [periodKey]);
+
+  // No period chosen (or still loading) = no count
+  function countText(typeId: string, name: string) {
+    if (!periodKey || periodCounts.key !== periodKey) return "";
+    const n = periodCounts.map.get(`${typeId}|${name}`) ?? 0;
+    return ` · ${n} reading${n === 1 ? "" : "s"}`;
+  }
 
   const [series, setSeries] = useState<ChartPoint[]>([]);
   const [seriesMeta, setSeriesMeta] = useState<{ y1: SeriesMeta; y2: SeriesMeta; info: string } | null>(null);

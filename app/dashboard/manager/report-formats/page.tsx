@@ -1,7 +1,7 @@
 "use client";
 
 import { autoLabel } from "@/lib/reportFormatConfig";
-import { matchRowParameter, linkRow, splitSample } from "@/lib/paramMatch";
+import { matchRowParameter, linkRow, splitSample, normName, shortKeys, tankFromUnitName, isOrpKey } from "@/lib/paramMatch";
 import { formatChem } from "@/lib/chemFormat";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import QuotationFormatEditor from "./QuotationFormatEditor";
@@ -33,7 +33,7 @@ type Cfg = {
 type Version = { id: string; version: number; effectiveFrom: string; note: string | null; createdBy: string | null; createdAt: string };
 type Detail = {
   key: string; name: string; description: string | null; version: number; effectiveFrom: string; note: string | null;
-  config: Cfg; versions: Version[]; parameters: Param[];
+  config: Cfg; versions: Version[]; parameters: Param[]; assigned?: { unit: string; parameter: string }[];
 };
 type FormatItem = { key: string; name: string; description: string | null; latestVersion: number };
 type Filter = "all" | "issues" | "unlinked";
@@ -160,6 +160,16 @@ export default function ManageReportFormatsPage() {
   }, [dirty]);
 
   const paramById = useMemo(() => new Map((detail?.parameters ?? []).map((p) => [p.id, p])), [detail]);
+
+  // Sludge / Flow / Anoxic rows are not linked by hand: find the assigned parameter they read, so it can be shown
+  const autoSource = (r: RowCfg) =>
+    (detail?.assigned ?? []).find((a) => {
+      const keys = [normName(a.parameter), splitSample(a.parameter).base, ...shortKeys(a.parameter)];
+      if (r.block === "flow") return /flow/i.test(a.parameter);
+      if (r.block === "sludge") return /sludge/i.test(a.unit) && keys.some((k) => /tss|suspendedsolids/.test(k));
+      const tank = r.id === "anx.t2" ? 2 : 1;
+      return /anoxic/i.test(a.unit) && (tankFromUnitName(a.unit) ?? tank) === tank && keys.some(isOrpKey);
+    });
 
   const patchRow = (id: string, patch: Partial<RowCfg>) => {
     setCfg((c) => (c ? { ...c, rows: c.rows.map((r) => (r.id === id ? { ...r, ...patch } : r)) } : c));
@@ -499,7 +509,7 @@ export default function ManageReportFormatsPage() {
               <div className={`${glass} rounded-3xl p-4 sm:p-5 space-y-4`}>
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="relative flex-1 min-w-[200px] max-w-sm">
-                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <Search size={14} className="absolute z-10 pointer-events-none left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input className={`${field} !pl-9`} placeholder="Search rows (e.g. COD, aeration)" value={rowQuery} onChange={(e) => setRowQuery(e.target.value)} aria-label="Search rows" />
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -542,7 +552,7 @@ export default function ManageReportFormatsPage() {
                 </div>
                 <div className="overflow-auto max-h-[70vh]" onKeyDown={(e) => { if (e.key === "Escape") setEditing(null); }}>
                   <table className="text-xs border-separate border-spacing-0 min-w-full">
-                    <thead className="sticky top-0 z-20">
+                    <thead className="sticky top-0 z-[41]">
                       <tr className="bg-slate-100 text-slate-600 text-[11px]">
                         <th className={`${thCell} sticky left-0 z-30 bg-slate-100 min-w-[130px] w-[130px]`}>Location</th>
                         <th className={`${thCell} sticky left-[130px] z-30 bg-slate-100 min-w-[250px] w-[250px]`}>Parameter</th>
@@ -573,6 +583,7 @@ export default function ManageReportFormatsPage() {
                           const issue = rowIssue(r);
                           const bad = !!issue;
                           const isOpen = editing === r.id;
+                          const source = isAuto(r) ? autoSource(r) : undefined;
                           const bg = r.hidden ? "bg-slate-50 text-slate-400" : calc ? "bg-indigo-50/60" : "bg-white";
                           return (
                             <tr key={r.id} id={`row-${r.id}`} className={`${r.hidden ? "opacity-60" : ""} ${flashId === r.id ? "outline outline-2 -outline-offset-2 outline-emerald-400 bg-emerald-50" : ""}`}>
@@ -582,18 +593,20 @@ export default function ManageReportFormatsPage() {
                                   {block === "custom" ? (r.locLabel || <span className="text-red-500 font-normal">choose unit</span>) : BLOCK_TITLES[block] ?? block}
                                 </td>
                               )}
-                              <td className={`${tdCell} sticky left-[130px] z-10 ${bad ? "bg-red-50 !border-red-300" : bg} relative`}>
+                              <td className={`${tdCell} sticky left-[130px] ${isOpen ? "z-40" : "z-10"} ${bad ? "bg-red-50 !border-red-300" : bg}`}>
                                 <button type="button" aria-expanded={isOpen} className="w-full text-left px-2 py-1.5 cursor-pointer hover:bg-blue-50/70 min-h-[40px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
                                   onClick={() => { setPSearch(""); setEditing(isOpen ? null : r.id); }}>
                                   <span className="block truncate max-w-[230px]">{label || <i className="text-slate-400">Click to set up</i>}</span>
                                   {bad ? (
                                     <span className="flex items-center gap-1 text-[10px] text-red-600 max-w-[230px]"><AlertTriangle size={10} className="flex-shrink-0" /><span className="truncate" title={issue!}>{issue}</span></span>
                                   ) : p ? (
-                                    <span className="flex items-center gap-1 text-[10px] text-slate-500 max-w-[230px]"><Link2 size={10} className="text-emerald-600 flex-shrink-0" /><span className="truncate">{formatChem(p.name)}</span></span>
+                                    <span className="flex items-center gap-1 text-[10px] text-slate-500 max-w-[230px]"><Link2 size={10} className="text-emerald-600 flex-shrink-0" /><span className="truncate">{formatChem(p.name)}{r.custom && block !== "custom" ? ` · ${r.locLabel}` : ""}</span></span>
                                   ) : calc ? (
                                     <span className="flex items-center gap-1 text-[10px] text-indigo-600"><Calculator size={10} />Calculated</span>
+                                  ) : source ? (
+                                    <span className="flex items-center gap-1 text-[10px] text-slate-500 max-w-[230px]"><Link2 size={10} className="text-emerald-600 flex-shrink-0" /><span className="truncate" title={`${formatChem(source.parameter)} (${source.unit})`}>{formatChem(source.parameter)} · {source.unit}</span></span>
                                   ) : isAuto(r) ? (
-                                    <span className="block text-[10px] text-slate-400">Matched automatically</span>
+                                    <span className="flex items-center gap-1 text-[10px] text-amber-600"><Link2Off size={10} />No parameter assigned yet</span>
                                   ) : (
                                     <span className="flex items-center gap-1 text-[10px] text-amber-600"><Link2Off size={10} />Matched by name</span>
                                   )}
@@ -601,7 +614,7 @@ export default function ManageReportFormatsPage() {
                                 {isOpen && (
                                   <>
                                     <div className="fixed inset-0 z-40" onClick={() => setEditing(null)} />
-                                    <div role="dialog" aria-label="Edit row" className="absolute left-0 top-full z-50 w-[320px] max-w-[88vw] rounded-2xl border border-blue-200 bg-white shadow-2xl p-3 space-y-2.5 text-xs">
+                                    <div role="dialog" aria-label="Edit row" ref={(el) => el?.scrollIntoView({ block: "nearest" })} className="scroll-mb-32 absolute left-0 top-full z-50 w-[320px] max-w-[88vw] rounded-2xl border border-blue-200 bg-white shadow-2xl p-3 space-y-2.5 text-xs">
                                       {r.custom && (
                                         <label className="block">
                                           <span className="font-semibold text-slate-700">Test unit (where the sample is taken)</span>
@@ -615,7 +628,7 @@ export default function ManageReportFormatsPage() {
                                         <div>
                                           <span className="font-semibold text-slate-700">Parameter</span>
                                           <div className="relative mt-1">
-                                            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                                            <Search size={13} className="absolute z-10 pointer-events-none left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                                             <input autoFocus className={`${field} !pl-8`} placeholder="Search… (e.g. sulfide, COD)" value={pSearch} onChange={(e) => setPSearch(e.target.value)}
                                               onKeyDown={(e) => {
                                                 if (e.key !== "Enter") return;
@@ -819,7 +832,7 @@ export default function ManageReportFormatsPage() {
                 <div>
                   <span className="text-xs font-semibold text-slate-700">2. Which parameter?</span>
                   <div className="relative mt-1">
-                    <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <Search size={13} className="absolute z-10 pointer-events-none left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input className={`${field} !pl-9`} placeholder="Search… (e.g. sulfide, COD)" value={addSearch} onChange={(e) => setAddSearch(e.target.value)} aria-label="Search parameters" />
                   </div>
                   <div className="mt-1.5 max-h-48 overflow-y-auto rounded-xl border border-slate-200 bg-white">

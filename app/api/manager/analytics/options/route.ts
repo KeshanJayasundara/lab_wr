@@ -26,6 +26,35 @@ async function verifyManager(request: Request) {
 
 const norm = (s: string) => s.trim().toLowerCase();
 
+// Start / end of the chosen time period (Colombo time), the same periods as the chart in ../route.ts
+function periodWindow(q: URLSearchParams): { gte: Date; lt: Date } | null {
+  const HOUR = 60 * 60 * 1000;
+  const DAY = 24 * HOUR;
+  const TZ = 5.5 * HOUR;
+  const range = q.get("range");
+  const now = Date.now() + TZ;
+  const today = Math.floor(now / DAY) * DAY;
+  const win = (start: number, end: number) => ({ gte: new Date(start - TZ), lt: new Date(end - TZ) });
+
+  if (range === "24h") {
+    const hour = Math.floor(now / HOUR) * HOUR;
+    return win(hour - 23 * HOUR, hour + HOUR);
+  }
+  if (range === "7d") return win(today - 6 * DAY, today + DAY);
+  if (range === "30d") return win(today - 29 * DAY, today + DAY);
+  if (range === "month") {
+    const t = new Date(today);
+    return win(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), 1), today + DAY);
+  }
+  if (range === "custom") {
+    const from = Date.parse(`${q.get("from")}T00:00:00Z`);
+    const to = Date.parse(`${q.get("to")}T00:00:00Z`);
+    if (isNaN(from) || isNaN(to) || to < from) return null;
+    return win(from, Math.min(to + DAY, from + 366 * DAY));
+  }
+  return null;
+}
+
 // GET: Unit/Tank -> Parameters tree for the analytics dropdowns.
 // Each parameter carries its unit (mg/L...), standard limits and how many readings exist.
 export async function GET(request: Request) {
@@ -33,7 +62,8 @@ export async function GET(request: Request) {
   if (!manager) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
 
   try {
-    const [types, counts, masterParams] = await Promise.all([
+    const period = periodWindow(new URL(request.url).searchParams);
+    const [types, counts, masterParams, inPeriod] = await Promise.all([
       prisma.testType.findMany({
         include: { category: true, ranges: true },
         orderBy: [{ category: { name: "asc" } }, { name: "asc" }],
@@ -44,7 +74,21 @@ export async function GET(request: Request) {
         _count: { _all: true },
       }),
       prisma.testParameter.findMany({ select: { name: true, unit: true } }),
+      // readings inside the chosen period: verified only, because that is what the chart plots
+      period
+        ? prisma.testRecord.groupBy({
+            by: ["typeId", "parameter"],
+            where: { typeId: { not: null }, createdAt: period, isVerified: true },
+            _count: { _all: true },
+          })
+        : Promise.resolve([]),
     ]);
+
+    const periodMap = new Map<string, number>();
+    for (const c of inPeriod) {
+      const key = `${c.typeId}|${norm(c.parameter)}`;
+      periodMap.set(key, (periodMap.get(key) ?? 0) + c._count._all);
+    }
 
     // typeId|normalized parameter -> { total readings, first spelling seen in records }
     const countMap = new Map<string, { count: number; name: string }>();
@@ -96,7 +140,9 @@ export async function GET(request: Request) {
           name: t.name,
           code: t.code,
           categoryName: t.category.name,
-          parameters: [...params.values()].sort((a, b) => a.name.localeCompare(b.name)),
+          parameters: [...params.entries()]
+            .map(([key, p]) => ({ ...p, periodCount: period ? periodMap.get(`${t.id}|${key}`) ?? 0 : null }))
+            .sort((a, b) => a.name.localeCompare(b.name)),
         };
       })
       .filter((u) => u.parameters.length > 0);

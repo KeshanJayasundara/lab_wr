@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { jwtVerify } from "jose";
 import { resyncRecordStatuses } from "@/lib/statusSync";
+import { syncNewParameters } from "@/lib/reportFormatStore";
 
 const JWT_SECRET = new TextEncoder().encode(
   process.env.JWT_SECRET || "nwsdb_lims_super_secret_key_2026"
@@ -101,6 +102,9 @@ export async function POST(request: Request) {
       createdRecords.push(config);
       await resyncRecordStatuses(typeId, parameterName);
     }
+
+    // link the newly assigned parameters to the Daily Testing report straight away
+    await syncNewParameters();
 
     return NextResponse.json({ success: true, data: createdRecords }, { status: 201 });
   } catch (error: any) {

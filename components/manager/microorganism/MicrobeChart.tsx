@@ -497,7 +497,7 @@ export default function MicrobeChart() {
           </div>
           <div className="relative">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input className={`${field} !min-h-[44px] pointer-fine:!h-9 pointer-fine:!min-h-0 !pl-8`} placeholder="Search..." value={search} onChange={(e) => setSearch(e.target.value)} />
+            <input className={`${field} !min-h-[44px] pointer-fine:!h-9 pointer-fine:!min-h-0 !pl-9 sm:!pl-9`} placeholder="Search..." value={search} onChange={(e) => setSearch(e.target.value)} />
           </div>
           <div className="glass-scroll overflow-y-auto overscroll-contain min-h-0 space-y-3 pr-1">
             {categories.map((cat) => {

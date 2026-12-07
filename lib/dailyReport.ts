@@ -42,7 +42,7 @@ const TPL_DAYS = 28; // template has 28 day columns (D..AE)
 const COLOMBO_OFFSET_MS = 5.5 * 60 * 60 * 1000; // lab works on Sri Lanka time
 const MONTH_NAMES = ["January","February","March","April","May","June","July","August","September","October","November","December"];
 
-import { normName, splitSample, shortKeys, expandKeys, tankFromUnitName, colorWave, isColorOf } from "./paramMatch";
+import { normName, splitSample, shortKeys, expandKeys, tankFromUnitName, colorWave, isColorOf, isOrpKey } from "./paramMatch";
 export { normName, shortKeys };
 
 export type RowSpec = { row: number; keys: string[]; idx?: 1 | 2 };
@@ -126,7 +126,7 @@ export function findRow(rec: ReportRecord, fmt: ResolvedFormat = DEFAULT_RESOLVE
   if (/flow/.test(full)) return fmt.flowRow;
 
   // the template's anoxic rows are "ORP - Tank 01 / 02"
-  if (own && /anoxic/i.test(tankName) && [base, ...shorts].some((k) => k === "orp" || k === "oxidationreductionpotential")) {
+  if (own && /anoxic/i.test(tankName) && [base, ...shorts].some(isOrpKey)) {
     const orp = fmt.cfg.rows.find((r) => r.id === `anx.t${idx ?? 1}`);
     if (orp) return orp.row;
   }

@@ -130,10 +130,11 @@ export async function syncNewParameters(): Promise<number> {
     let total = 0;
     for (const v of targets.values()) {
       const cfg = parseConfig(v.config);
+      const linked = autoLinkConfig(cfg, params, candidates.map((c) => ({ unit: c.type.name, parameter: c.parameterName })));
       const n = addNewParameterRows(cfg, params, candidates);
-      if (n > 0) {
+      if (n + linked > 0) {
         await prisma.reportFormatVersion.update({ where: { id: v.id }, data: { config: cfg as any } });
-        total += n;
+        total += n + linked;
       }
     }
     return total;
@@ -173,9 +174,10 @@ export async function getFormatDetail(key: string) {
   const params = await allParams();
   const latest = f.versions[0];
   const config = parseConfig(latest.config);
-  // rows that are not linked yet are linked automatically (same name, long or short form). Printed output does not change.
+  const assigned = (await loadUnitParams().catch(() => [])).map((u) => ({ unit: u.unit, parameter: u.parameter }));
+  // rows that are not linked yet are linked automatically (same name, long or short form)
   try {
-    if (autoLinkConfig(config, params) > 0) await prisma.reportFormatVersion.update({ where: { id: latest.id }, data: { config: config as any } });
+    if (autoLinkConfig(config, params, assigned) > 0) await prisma.reportFormatVersion.update({ where: { id: latest.id }, data: { config: config as any } });
   } catch (e) { console.error("Auto-link failed:", e); }
   return {
     key: f.key, name: f.name, description: f.description,
@@ -183,6 +185,7 @@ export async function getFormatDetail(key: string) {
     config,
     versions: f.versions.map((v) => ({ id: v.id, version: v.version, effectiveFrom: v.effectiveFrom, note: v.note, createdBy: v.createdBy, createdAt: v.createdAt })),
     parameters: params.map((p) => ({ id: p.id, name: p.name, unit: p.unit })),
+    assigned,
   };
 }
 

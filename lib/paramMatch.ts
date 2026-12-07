@@ -74,16 +74,26 @@ const ALIAS_GROUPS: string[][] = [
   ["og", "oilgrease", "oilandgrease"],
   ["temp", "temprature", "temperature"],
   ["fecolifm", "fecalcoliform", "faecalcoliform", "fcoliform", "ecoli"],
-  ["totalchlorine", "totalresidualchlorine"],
+  ["totalchlorine", "totalresidualchlorine", "totalcl2"],
   ["residualchlorine", "resichlorine", "freechlorine"],
-  ["no2", "nitrite"], ["no3", "nitrate"], ["f", "fluoride"], ["fe", "iron"],
-  ["reactivepo43", "reactivepo4", "reactivephosphate", "orthophosphate"],
+  ["no2", "nitrite"], ["no3", "nitrate"], ["f", "fluoride"], ["fe", "iron", "fe3", "totaliron"],
+  ["color436", "colour436", "red436", "colorred", "colourred"],
+  ["color525", "colour525", "yellow525", "coloryellow", "colouryellow"],
+  ["color620", "colour620", "blue620", "colorblue", "colourblue"],
+  ["reactivepo43", "reactivepo4", "reactivephosphate", "orthophosphate",
+    "dissolvedpo43", "dissolvedpo4", "dissolvedphosphate", "dissolepo43"],
 ];
 export function expandKeys(keys: string[]): string[] {
   const out = new Set(keys);
   for (const g of ALIAS_GROUPS) if (g.some((k) => out.has(k))) g.forEach((k) => out.add(k));
   return [...out];
 }
+
+/** "ORP", "Oxidation Reduction Potential" and the spellings used in the lab */
+export const isOrpKey = (k: string) => k === "orp" || /^(oxidation|oxygen)(reduction|recuction)potential$/.test(k);
+
+/** a parameter assigned to a test unit (Ranges / Standards page) */
+export type Assigned = { unit: string; parameter: string };
 
 export type MatchParam = { id: string; name: string; unit?: string | null; createdAt?: Date | string };
 
@@ -97,7 +107,7 @@ export function matchRowParameter(r: RowCfg, params: MatchParam[]): MatchParam |
     const keys = expandKeys(r.keys);
     // colour rows: the wavelength decides ("Color (Red - 436)" -> the 436 row), whatever the colour is called
     const wave = !r.idx ? colorWave(r.keys) : undefined;
-    if (wave) return isColorOf(p.name, wave);
+    if (wave) return isColorOf(p.name, wave) || keys.includes(full);
     // a parameter without a "1"/"2" ending is used for both tanks (the tank is chosen when the test is entered)
     if (r.idx) {
       // long name, the name without the unit, or the short name written in brackets: "Mixed Liquor Suspended Solids (MLSS)" -> mlss
@@ -114,19 +124,41 @@ export function linkRow(r: RowCfg, p: MatchParam) {
   if (r.labelCell && normName(autoLabel(p.name, p.unit)) !== normName(r.templateLabel)) r.label = r.templateLabel;
 }
 
-/** links every unlinked built-in row to the parameter with the same name; returns how many rows were linked */
-export function autoLinkConfig(cfg: FormatConfig, params: MatchParam[]): number {
-  const used = new Set(cfg.rows.filter((r) => r.parameterId).map((r) => `${r.block}|${r.idx ?? 0}|${r.parameterId}`));
+/**
+ * Links the built-in rows to parameters. A parameter assigned to the row's own tank wins over one that only has a similar name.
+ * Rows the manager linked by hand (keys are empty) or set to "Not linked" are never changed.
+ * Also removes an automatically added row once the built-in row shows the same parameter. Returns the number of changes.
+ */
+export function autoLinkConfig(cfg: FormatConfig, params: MatchParam[], assigned: Assigned[] = []): number {
+  const key = (r: RowCfg, id: string) => `${r.block}|${r.idx ?? 0}|${id}`;
+  const used = new Set(cfg.rows.filter((r) => !r.custom && r.parameterId).map((r) => key(r, r.parameterId!)));
+  const byName = new Map(params.map((p) => [p.name.trim().toLowerCase(), p]));
   let n = 0;
   for (const r of cfg.rows) {
-    if (r.custom || r.parameterId || r.noAutoLink || isCalcRow(r) || ["sludge", "flow", "anoxic"].includes(r.block)) continue;
-    const hit = matchRowParameter(r, params);
-    if (!hit) continue;
-    const k = `${r.block}|${r.idx ?? 0}|${hit.id}`;
-    if (used.has(k)) continue;
-    used.add(k);
+    if (r.custom || r.noAutoLink || isCalcRow(r) || ["sludge", "flow", "anoxic"].includes(r.block)) continue;
+    if (r.parameterId && !r.keys.length) continue;
+    const block = cfg.blocks.find((b) => b.key === r.block);
+    const loc = block ? new RegExp(block.locPattern, "i") : null;
+    const local = assigned
+      .filter((a) => loc?.test(a.unit) && (!r.idx || (tankFromUnitName(a.unit) ?? r.idx) === r.idx))
+      .map((a) => byName.get(a.parameter.trim().toLowerCase()))
+      .filter((p): p is MatchParam => !!p);
+    // already linked to something this tank really tests: leave it
+    if (r.parameterId && local.some((p) => p.id === r.parameterId)) continue;
+    const hit = matchRowParameter(r, local) ?? (r.parameterId ? undefined : matchRowParameter(r, params));
+    if (!hit || hit.id === r.parameterId || used.has(key(r, hit.id))) continue;
+    used.add(key(r, hit.id));
     linkRow(r, hit);
     n++;
   }
-  return n;
+  const before = cfg.rows.length;
+  cfg.rows = cfg.rows.filter((c) => {
+    if (!c.custom || !c.auto || c.label || c.hidden || !c.parameterId) return true;
+    const unit = c.locLabel ?? "";
+    const block = cfg.blocks.find((b) => new RegExp(b.locPattern, "i").test(unit));
+    if (!block) return true;
+    const tank = tankFromUnitName(unit);
+    return !cfg.rows.some((r) => !r.custom && !r.hidden && r.block === block.key && r.parameterId === c.parameterId && (!r.idx || !tank || r.idx === tank));
+  });
+  return n + (before - cfg.rows.length);
 }
