@@ -16,12 +16,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Plus, Loader2, Droplets, Trash2, Search, CheckCircle2, AlertCircle, X, Edit3,
-  ChevronDown, ChevronLeft, ChevronRight, Check, Tag, Layers, FolderPlus, Save, FileText,
+  ChevronDown, ChevronLeft, ChevronRight, Check, Tag, Layers, FolderPlus, Save, FileText, ClipboardList, BarChart3,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatChem, formatUnit } from "@/lib/chemFormat";
 import { uniqueByParameter, billableTotal } from "@/lib/privateBilling";
 import BillWizard from "./BillWizard";
+import BillStatusModal from "./BillStatusModal";
+import BillReportModal from "./BillReportModal";
 
 /* ───────────────────────── styles ───────────────────────── */
 
@@ -251,6 +253,8 @@ export default function PrivateSamplesPage() {
   const [activeCat, setActiveCat] = useState<string>("");
   const [search, setSearch] = useState("");
   const [billOpen, setBillOpen] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false); // "Bill Status" pop-up
+  const [reportOpen, setReportOpen] = useState(false); // "Report" pop-up (bills of a period)
   const [groupPage, setGroupPage] = useState<Record<string, number>>({}); // current page per sub-category card
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" } | null>(null);
 
@@ -611,7 +615,7 @@ export default function PrivateSamplesPage() {
           </p>
         </div>
 
-        <div className="grid grid-cols-3 sm:flex items-center gap-2 flex-shrink-0">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:justify-end items-center gap-2 flex-shrink-0">
           <Button
             variant="outline"
             onClick={() => openCategoryModal(null)}
@@ -625,6 +629,20 @@ export default function PrivateSamplesPage() {
             className="bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white rounded-full h-11 px-3 sm:px-5 text-xs sm:text-sm font-semibold shadow-lg shadow-emerald-500/30 ring-1 ring-inset ring-white/30 cursor-pointer flex items-center justify-center gap-1.5 sm:gap-2 transition-all hover:-translate-y-0.5 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:translate-y-0"
           >
             <FileText size={18} /> Bill
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => setStatusOpen(true)}
+            className={`${btnGlass} h-11 px-3 sm:px-4 text-xs sm:text-sm justify-center flex items-center gap-1.5 sm:gap-2`}
+          >
+            <ClipboardList size={18} /> Bill Status
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => setReportOpen(true)}
+            className={`${btnGlass} h-11 px-3 sm:px-4 text-xs sm:text-sm justify-center flex items-center gap-1.5 sm:gap-2`}
+          >
+            <BarChart3 size={18} /> Report
           </Button>
           <Button
             onClick={() => openBulk()}
@@ -869,7 +887,7 @@ export default function PrivateSamplesPage() {
       )}
 
       {/* Floating "add prices" button for phones (the header button scrolls out of view) */}
-      {!loading && categories.length > 0 && !bulkOpen && !nameModal && !billOpen && (
+      {!loading && categories.length > 0 && !bulkOpen && !nameModal && !billOpen && !statusOpen && !reportOpen && (
         <button
           type="button"
           onClick={() => openBulk()}
@@ -1152,6 +1170,9 @@ export default function PrivateSamplesPage() {
       {billOpen && (
         <BillWizard categories={categories} subs={subs} prices={prices} onClose={() => setBillOpen(false)} />
       )}
+
+      {statusOpen && <BillStatusModal onClose={() => setStatusOpen(false)} />}
+      {reportOpen && <BillReportModal onClose={() => setReportOpen(false)} />}
 
       {/* Toast: full width at the top on phones, bottom-right on larger screens */}
       {toast && (

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import Image from "next/image";
-import { Package, ShieldCheck, ArrowRight, Droplets, MapPin, Phone, Mail } from "lucide-react";
+import { Package, ShieldCheck, ArrowRight, Droplets, MapPin, Phone, Mail, Search } from "lucide-react";
 
 // Shared "frosted glass" look (same as the dashboards)
 const glass =
@@ -58,6 +58,12 @@ export default function LandingPage() {
                 {link.label}
               </a>
             ))}
+            <Link
+              href="/track"
+              className="text-base font-semibold text-slate-700 hover:text-blue-700 hover:bg-white/60 px-4 py-2 rounded-full transition-all duration-200 hover:-translate-y-0.5"
+            >
+              Track Report
+            </Link>
           </nav>
 
           <div>
@@ -87,6 +93,7 @@ export default function LandingPage() {
           <p className="relative text-base sm:text-lg text-slate-700 mb-8 sm:mb-10 max-w-2xl leading-relaxed font-medium px-2">
             A secure, centralized platform for real-time daily testing, wastewater monitoring, and chemical inventory tracking for the NWSDB Water Reclamation facility.
           </p>
+          <div className="relative flex flex-col sm:flex-row items-center gap-3 sm:gap-4">
           <Link
             href="/login"
             className="group relative flex items-center gap-2 bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 text-white px-6 py-3 sm:px-8 sm:py-4 rounded-full font-semibold text-base sm:text-lg transition-all shadow-xl shadow-blue-500/30 ring-1 ring-inset ring-white/30 hover:-translate-y-0.5 active:translate-y-0"
@@ -94,6 +101,14 @@ export default function LandingPage() {
             Login
             <ArrowRight size={20} className="group-hover:translate-x-1 transition-transform" />
           </Link>
+            <Link
+              href="/track"
+              className="group relative flex items-center gap-2 bg-white/70 hover:bg-white/90 backdrop-blur-xl text-blue-700 border border-white/80 px-6 py-3 sm:px-8 sm:py-4 rounded-full font-semibold text-base sm:text-lg transition-all shadow-lg shadow-slate-900/10 ring-1 ring-inset ring-white/60 hover:-translate-y-0.5 active:translate-y-0"
+            >
+              <Search size={20} />
+              Track My Report
+            </Link>
+          </div>
         </div>
       </main>
 

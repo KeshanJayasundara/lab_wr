@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ArrowLeftRight, CalendarClock, Clock, Droplets, FileDown, Layers, PlusCircle, Save, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, CalendarClock, Clock, Droplets, FileDown, Layers, Lock, PlusCircle, Save, SlidersHorizontal, Trash2 } from "lucide-react";
 import {
   api, btnDanger, btnPrimary, colomboToday, downloadFile, glass, GlassDropdown, inputClass,
   PageTitle, send, Spinner, Tabs, Toast, type DropdownOption, type Notice,
@@ -24,6 +24,13 @@ const outOfRange = (p: TParam, v: number) => (p.min !== null && v < p.min) || (p
 
 const modeLabel = (m: CheckMode) => (m === "IN_OUT" ? "In & Out" : "Single value");
 const freqLabel = (f: Frequency) => (f === "DAILY" ? "Once a day" : "Every shift");
+
+// Tanks & Parameters table: one column template for the header row and every parameter row (desktop)
+const PARAM_COLS = "md:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_36px]";
+const badgeBase = "inline-flex items-center px-2.5 py-1 rounded-full border text-[11px] font-semibold whitespace-nowrap";
+const readingBadge = (m: CheckMode) => (m === "IN_OUT" ? "bg-blue-500/10 border-blue-400/40 text-blue-700" : "bg-slate-500/10 border-slate-300/60 text-slate-600");
+const freqBadge = (f: Frequency) => (f === "DAILY" ? "bg-violet-500/10 border-violet-400/40 text-violet-700" : "bg-sky-500/10 border-sky-400/40 text-sky-700");
+const fieldLabel = "block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5";
 
 // Reading type / check frequency belong to each PARAMETER
 const MODE_OPTIONS: DropdownOption[] = [
@@ -114,11 +121,11 @@ export default function ManagerTank() {
   };
   const download = async () => {
     setDownloading(true); setNotice(null);
-    try { await downloadFile(`/api/manager/plant/tank/report?month=${month}${reportTank ? `&tankId=${reportTank}` : ""}`, `Tank-Report-${month}.xlsx`); }
+    try { await downloadFile(`/api/manager/plant/tank/report?month=${month}${reportTank ? `&tankId=${reportTank}` : ""}`, `Tank-Report-${month}.pdf`); }
     catch (err) { fail(err); } finally { setDownloading(false); }
   };
 
-  // ---- add / correct reading: tank -> parameter -> shift -> value(s) ----
+  // ---- add reading (once): tank -> parameter -> shift -> value(s) ----
   // The chosen PARAMETER decides the rest: "Once a day" parameters have no shift, "In & Out" parameters get an In and an Out box.
   // (the first tank / its first parameter are used until the manager picks one)
   const mTankObj = daily?.tanks.find((t) => t.id === mTank) ?? daily?.tanks[0];
@@ -156,10 +163,12 @@ export default function ManagerTank() {
   }, [date, tankSel, paramSel, mShiftNo, exVal, exOut]);
 
   const isNum = (v: string) => v.trim() !== "" && Number.isFinite(Number(v));
-  const mReady = mCanAdd && isNum(mVal) && (!mInOut || isNum(mValOut));
+  // A value that is already saved for this shift / day is locked: it can't be added again
+  const mLocked = mCanAdd && exVal !== undefined && exVal !== null;
+  const mReady = mCanAdd && !mLocked && isNum(mVal) && (!mInOut || isNum(mValOut));
 
   const saveManual = async () => {
-    if (!mTankObj || !mParamObj) return;
+    if (!mTankObj || !mParamObj || mLocked) return;
     setMSaving(true); setNotice(null);
     try {
       await send("/api/manager/plant/tank/daily", "POST", {
@@ -198,72 +207,120 @@ export default function ManagerTank() {
 
       {tab === "tanks" && (
         <>
-          <section className={`${glass} rounded-2xl sm:rounded-3xl p-4 sm:p-6`}>
-            <form onSubmit={addTank} className="flex flex-col sm:flex-row gap-3 sm:items-end">
-              <div className="sm:w-72"><label className="block text-xs font-semibold text-slate-700 mb-1.5">Tank name</label>
-                <input className={inputClass} value={tankName} onChange={(e) => setTankName(e.target.value)} placeholder="e.g. Balancing Tank" maxLength={60} /></div>
-              <button type="submit" disabled={!tankName.trim()} className={btnPrimary}><PlusCircle size={16} /> Add tank</button>
+          {/* Add a tank */}
+          <section className={`${glass} rounded-2xl sm:rounded-3xl p-4 sm:p-5`}>
+            <form onSubmit={addTank} className="flex flex-col lg:flex-row lg:items-center gap-4 lg:gap-6">
+              <div className="flex items-center gap-3 lg:w-72 shrink-0">
+                <div className="w-10 h-10 shrink-0 rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 text-white flex items-center justify-center shadow-md shadow-blue-500/30"><Droplets size={18} /></div>
+                <div>
+                  <p className="text-sm font-semibold text-slate-800">Add a tank</p>
+                  <p className="text-[11px] text-slate-500">{tanks.length} tank{tanks.length === 1 ? "" : "s"} · {tanks.reduce((n, t) => n + t.parameters.length, 0)} parameter{tanks.reduce((n, t) => n + t.parameters.length, 0) === 1 ? "" : "s"} in total</p>
+                </div>
+              </div>
+              <div className="flex flex-1 flex-col sm:flex-row gap-3">
+                <input className={`${inputClass} sm:max-w-md`} value={tankName} onChange={(e) => setTankName(e.target.value)} placeholder="Tank name, e.g. Balancing Tank" maxLength={60} aria-label="Tank name" />
+                <button type="submit" disabled={!tankName.trim()} className={btnPrimary}><PlusCircle size={16} /> Add tank</button>
+              </div>
             </form>
           </section>
+
           {tanks.length === 0 && <p className="text-sm text-slate-500">No tanks yet.</p>}
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+
+          <div className="space-y-5">
             {tanks.map((t) => {
               const f = pf[t.id] ?? emptyForm;
               const set = (k: keyof ParamForm, v: string) => setPf({ ...pf, [t.id]: { ...f, [k]: v } });
               return (
-                <section key={t.id} className={`${glass} rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-3`}>
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-base font-semibold text-slate-800 min-w-0 truncate">{t.name}</h2>
+                <section key={t.id} className={`${glass} rounded-2xl sm:rounded-3xl p-4 sm:p-6`}>
+                  {/* Tank header */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-white/60">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 shrink-0 rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 text-white flex items-center justify-center shadow-md shadow-blue-500/30"><Droplets size={18} /></div>
+                      <div className="min-w-0">
+                        <h2 className="text-base sm:text-lg font-semibold text-slate-800 truncate">{t.name}</h2>
+                        <p className="text-xs text-slate-500">{t.parameters.length} parameter{t.parameters.length === 1 ? "" : "s"} to check</p>
+                      </div>
+                    </div>
                     <button type="button" onClick={() => delTank(t)} className={`${btnDanger} shrink-0`}><Trash2 size={14} /> Delete tank</button>
                   </div>
-                  <p className="text-xs font-semibold text-slate-700">Parameters to check ({t.parameters.length})</p>
-                  {t.parameters.length === 0 ? <p className="text-xs text-slate-500">No parameters yet.</p> : (
-                    <div className="flex flex-wrap gap-2">
-                      {t.parameters.map((p) => (
-                        <span key={p.id} className="inline-flex flex-col gap-1 pl-3 pr-2 py-1.5 rounded-2xl text-xs bg-white/70 border border-white/70 text-slate-700">
-                          <span className="inline-flex items-center gap-2">
-                            <b>{p.name}</b>{p.unit ? ` (${p.unit})` : ""} <span className="text-slate-500">{rangeText(p)}</span>
-                            <button type="button" onClick={() => delParam(p)} className="p-1 rounded-full hover:bg-red-500/10 text-red-600 cursor-pointer"><X size={12} /></button>
-                          </span>
-                          <span className="inline-flex flex-wrap gap-1.5">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/10 border border-blue-400/40 text-blue-700"><ArrowLeftRight size={10} />{modeLabel(p.checkMode)}</span>
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/10 border border-blue-400/40 text-blue-700"><Layers size={10} />{freqLabel(p.frequency)}</span>
-                          </span>
-                        </span>
-                      ))}
-                    </div>
-                  )}
 
-                  {/* Add a parameter: name + range, then HOW it is checked (Reading type + Check frequency) */}
-                  <div className="rounded-2xl bg-white/40 border border-white/60 p-3 sm:p-4 space-y-3">
-                    <div className="flex items-start gap-3">
-                      <div className="w-9 h-9 shrink-0 rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 text-white flex items-center justify-center shadow-md shadow-blue-500/30"><SlidersHorizontal size={16} /></div>
-                      <div>
-                        <p className="text-sm font-semibold text-slate-800">Add a parameter</p>
-                        <p className="text-[11px] text-slate-500">Each parameter has its own reading type and check frequency.</p>
-                      </div>
+                  <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_360px] gap-5 lg:gap-6 items-start">
+                    {/* Parameters: a table on desktop, stacked rows on small screens */}
+                    <div className="min-w-0">
+                      <p className={fieldLabel}>Parameters to check ({t.parameters.length})</p>
+                      {t.parameters.length === 0 ? (
+                        <div className="rounded-2xl border border-dashed border-slate-300/80 bg-white/30 px-4 py-10 text-center text-sm text-slate-500">
+                          No parameters yet. Add the first one using the form.
+                        </div>
+                      ) : (
+                        <div className="rounded-2xl bg-white/50 border border-white/70 overflow-hidden">
+                          <div className={`hidden md:grid ${PARAM_COLS} gap-3 px-4 py-2.5 bg-white/60 border-b border-white/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500`}>
+                            <span>Parameter</span><span>Range</span><span>Reading</span><span>Frequency</span><span className="sr-only">Remove</span>
+                          </div>
+                          <ul className="divide-y divide-white/70">
+                            {t.parameters.map((p) => (
+                              <li key={p.id} className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 md:grid ${PARAM_COLS} md:gap-3 hover:bg-white/50 transition-colors`}>
+                                <div className="order-1 md:order-1 min-w-0 flex-1 md:flex-none">
+                                  <p className="text-sm font-semibold text-slate-800 truncate">{p.name}</p>
+                                  <p className="text-xs text-slate-500">{p.unit ? `Unit: ${p.unit}` : "No unit"}</p>
+                                </div>
+                                <button type="button" onClick={() => delParam(p)} title="Delete parameter" aria-label={`Delete parameter ${p.name}`}
+                                  className="order-2 md:order-5 p-2 rounded-lg text-red-600 hover:bg-red-500/10 cursor-pointer justify-self-end">
+                                  <Trash2 size={15} />
+                                </button>
+                                <div className="order-3 basis-full flex flex-wrap items-center gap-2 md:contents">
+                                  <span className="md:order-2 text-sm tabular-nums text-slate-700 whitespace-nowrap">
+                                    <span className="md:hidden text-[11px] text-slate-400">Range: </span>
+                                    {p.min === null && p.max === null ? <span className="text-slate-400">No range</span> : rangeText(p)}
+                                  </span>
+                                  <span className="md:order-3"><span className={`${badgeBase} ${readingBadge(p.checkMode)}`}>{modeLabel(p.checkMode)}</span></span>
+                                  <span className="md:order-4"><span className={`${badgeBase} ${freqBadge(p.frequency)}`}>{freqLabel(p.frequency)}</span></span>
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-[1fr_90px_80px_80px] gap-2">
-                      <input className={`${inputClass} col-span-2 sm:col-span-1`} placeholder="Parameter" value={f.name} onChange={(e) => set("name", e.target.value)} maxLength={40} />
-                      <input className={inputClass} placeholder="Unit" value={f.unit} onChange={(e) => set("unit", e.target.value)} />
-                      <input className={inputClass} type="number" step="any" placeholder="Min" value={f.min} onChange={(e) => set("min", e.target.value)} />
-                      <input className={inputClass} type="number" step="any" placeholder="Max" value={f.max} onChange={(e) => set("max", e.target.value)} />
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5">Reading type</label>
-                        <GlassDropdown icon={ArrowLeftRight} options={MODE_OPTIONS} value={f.checkMode} onChange={(v) => set("checkMode", v)} />
+
+                    {/* Add a parameter: name + unit + range, then HOW it is checked (Reading type + Check frequency) */}
+                    <div className="rounded-2xl bg-white/50 border border-white/70 p-4 sm:p-5 space-y-4">
+                      <div className="flex items-start gap-3">
+                        <div className="w-9 h-9 shrink-0 rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 text-white flex items-center justify-center shadow-md shadow-blue-500/30"><SlidersHorizontal size={16} /></div>
+                        <div>
+                          <p className="text-sm font-semibold text-slate-800">Add a parameter</p>
+                          <p className="text-[11px] text-slate-500">Each parameter has its own reading type and check frequency.</p>
+                        </div>
                       </div>
                       <div>
-                        <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5">Check frequency</label>
-                        <GlassDropdown icon={CalendarClock} options={FREQ_OPTIONS} value={f.frequency} onChange={(v) => set("frequency", v)} />
+                        <label className={fieldLabel}>Parameter</label>
+                        <input className={inputClass} placeholder="e.g. pH" value={f.name} onChange={(e) => set("name", e.target.value)}
+                          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addParam(t); } }} maxLength={40} />
                       </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="min-w-0"><label className={fieldLabel}>Unit</label>
+                          <input className={inputClass} placeholder="mg/L" value={f.unit} onChange={(e) => set("unit", e.target.value)} /></div>
+                        <div className="min-w-0"><label className={fieldLabel}>Min</label>
+                          <input className={inputClass} type="number" step="any" placeholder="0" value={f.min} onChange={(e) => set("min", e.target.value)} /></div>
+                        <div className="min-w-0"><label className={fieldLabel}>Max</label>
+                          <input className={inputClass} type="number" step="any" placeholder="14" value={f.max} onChange={(e) => set("max", e.target.value)} /></div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
+                        <div>
+                          <label className={fieldLabel}>Reading type</label>
+                          <GlassDropdown icon={ArrowLeftRight} options={MODE_OPTIONS} value={f.checkMode} onChange={(v) => set("checkMode", v)} />
+                        </div>
+                        <div>
+                          <label className={fieldLabel}>Check frequency</label>
+                          <GlassDropdown icon={CalendarClock} options={FREQ_OPTIONS} value={f.frequency} onChange={(v) => set("frequency", v)} />
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-slate-600 rounded-xl bg-white/60 border border-white/70 px-3 py-2">
+                        {f.checkMode === "IN_OUT" ? "The operator enters an In value and an Out value" : "The operator enters one value"}
+                        {f.frequency === "DAILY" ? ", once a day at any time (no shift)." : ", in every shift."}
+                      </p>
+                      <button type="button" disabled={!f.name.trim()} onClick={() => addParam(t)} className={`${btnPrimary} w-full`}><PlusCircle size={16} /> Add parameter</button>
                     </div>
-                    <p className="text-[11px] text-slate-600 rounded-xl bg-white/50 border border-white/60 px-3 py-2">
-                      {f.checkMode === "IN_OUT" ? "The operator enters an In value and an Out value" : "The operator enters one value"}
-                      {f.frequency === "DAILY" ? ", once a day at any time (no shift)." : ", in every shift."}
-                    </p>
-                    <button type="button" disabled={!f.name.trim()} onClick={() => addParam(t)} className={btnPrimary}><PlusCircle size={16} /> Add parameter</button>
                   </div>
                 </section>
               );
@@ -341,8 +398,8 @@ export default function ManagerTank() {
 
       {tab === "daily" && daily && daily.tanks.length > 0 && (
         <section className={`${glass} rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4`}>
-          <h2 className="text-base font-semibold text-slate-800">Add / correct data</h2>
-          <p className="text-xs text-slate-600">The date below also decides which day is shown in the tables above. Use this when an operator could not enter the data in time. Data can be added only after the time is over: a shift after it has finished, a &quot;once a day&quot; parameter after that day is over. The entry is marked &quot;(Manager)&quot;.</p>
+          <h2 className="text-base font-semibold text-slate-800">Add data</h2>
+          <p className="text-xs text-slate-600">The date below also decides which day is shown in the tables above. Use this when an operator could not enter the data in time. Data can be added only after the time is over: a shift after it has finished, a &quot;once a day&quot; parameter after that day is over. The entry is marked &quot;(Manager)&quot;. Once a value is saved for a shift (or for a day) it is locked and can&apos;t be added again.</p>
           <div className="sm:w-60"><label className="block text-xs font-semibold text-slate-700 mb-1.5">Date</label>
             <input type="date" className={inputClass} value={date} max={colomboToday()} onChange={(e) => { if (e.target.value) { setDate(e.target.value); loadDaily(e.target.value); } }} /></div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -368,8 +425,16 @@ export default function ManagerTank() {
                     : "No shift of this day has finished yet. You can add shift data only after that shift ends. Choose an earlier date, or wait until the shift is over."}
                 </p>
               )}
-              {mCanAdd && exVal !== undefined && mExisting && <p className="text-xs text-emerald-700 bg-emerald-500/10 border border-emerald-400/40 rounded-xl px-3 py-2">Already recorded by {mExisting.recordedBy}. Saving will replace it.</p>}
-              {mCanAdd && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {mLocked && mExisting && (
+                <p className="flex items-start gap-2 text-xs text-slate-700 bg-slate-500/10 border border-slate-300/60 rounded-xl px-3 py-2.5">
+                  <Lock size={14} className="mt-0.5 shrink-0 text-slate-500" />
+                  <span>
+                    Already recorded by {mExisting.recordedBy}: <b>{mInOut ? `In ${exVal}, Out ${exOut ?? "-"}` : exVal}{mParamObj.unit ? ` ${mParamObj.unit}` : ""}</b>.
+                    This {mDaily ? "day" : "shift"} is locked for {mParamObj.name} and the value can&apos;t be added again.
+                  </span>
+                </p>
+              )}
+              {mCanAdd && !mLocked && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">{mInOut ? "In value" : "Value"}{mParamObj.unit ? ` (${mParamObj.unit})` : ""} <span className="font-normal text-slate-500">{rangeText(mParamObj)}</span></label>
                   <input type="number" inputMode="decimal" step="any" className={inputClass} value={mVal} onChange={(e) => setMVal(e.target.value)} />
@@ -383,19 +448,19 @@ export default function ManagerTank() {
               </div>}
             </>
           )}
-          <button type="button" onClick={saveManual} disabled={!mReady || mSaving} className={btnPrimary}>{mSaving ? <Spinner /> : <Save size={16} />} Save reading</button>
+          <button type="button" onClick={saveManual} disabled={!mReady || mSaving} className={btnPrimary}>{mSaving ? <Spinner /> : mLocked ? <Lock size={16} /> : <Save size={16} />} {mLocked ? "Already recorded" : "Save reading"}</button>
         </section>
       )}
 
       {tab === "report" && (
         <section className={`${glass} rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4`}>
-          <p className="text-xs text-slate-600">Download all readings of a month as an Excel file (one sheet per tank). In &amp; Out parameters get an In and an Out column. Out-of-range values are shown in red.</p>
+          <p className="text-xs text-slate-600">Download the readings of a month as a PDF report (same layout as the Gali report). Each tank has its own tables: &quot;every shift&quot; and &quot;once a day&quot; parameters are listed separately, In &amp; Out parameters get an In and an Out column, out-of-range values are shown in red, and each table ends with the Minimum, Average and Maximum of the month.</p>
           <div className="flex flex-col sm:flex-row gap-3 sm:items-end">
             <div className="sm:w-52"><label className="block text-xs font-semibold text-slate-700 mb-1.5">Month</label>
               <input type="month" className={inputClass} value={month} max={colomboToday().slice(0, 7)} onChange={(e) => setMonth(e.target.value)} /></div>
             <div className="sm:w-64"><label className="block text-xs font-semibold text-slate-700 mb-1.5">Tank</label>
               <GlassDropdown icon={Droplets} options={[{ id: "", label: "All tanks" }, ...tanks.map((t) => ({ id: t.id, label: t.name }))]} value={reportTank} onChange={setReportTank} /></div>
-            <button type="button" onClick={download} disabled={!month || downloading} className={btnPrimary}>{downloading ? <Spinner /> : <FileDown size={16} />} Download Excel</button>
+            <button type="button" onClick={download} disabled={!month || downloading} className={btnPrimary}>{downloading ? <Spinner /> : <FileDown size={16} />} Download PDF</button>
           </div>
         </section>
       )}

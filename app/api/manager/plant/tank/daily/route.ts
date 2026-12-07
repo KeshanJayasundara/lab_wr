@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { colomboToday, dayEnded, ensureShifts, isDateStr, shiftEnded } from "@/lib/plantConfig";
 import { DAILY_SHIFT_NO, parseNumber } from "@/lib/tankModes";
-import { mergeTankReading } from "@/lib/tankReadings";
+import { AlreadyRecordedError, mergeTankReading } from "@/lib/tankReadings";
 import { guard, unauthorized, fail, ok } from "../../_h";
 
 // GET ?date= -> all tanks with their parameters and settings, the shifts, and every reading of that day
@@ -20,8 +20,9 @@ export async function GET(request: Request) {
   } catch (e) { console.error(e); return fail("Failed to load daily data", 500); }
 }
 
-// POST { tankId, parameterId, date, shiftNo, value, valueOut? } -> the Manager adds / corrects ONE parameter's reading
+// POST { tankId, parameterId, date, shiftNo, value, valueOut? } -> the Manager adds ONE parameter's reading
 // for a day / shift that is already OVER (used when the operator could not enter the data in time).
+// A parameter can be added ONCE per shift (or once per day): when a value is already saved it is locked and can't be added again.
 // The parameter decides what is needed: "Once a day" parameters ignore shiftNo, "In & Out" parameters need value + valueOut.
 export async function POST(request: Request) {
   const manager = await guard(request);
@@ -56,7 +57,15 @@ export async function POST(request: Request) {
       valuesOut[param.id] = o;
     }
 
-    const row = await mergeTankReading({ tankId: b.tankId, date: b.date, shiftNo, values, valuesOut, recordedBy: `${manager.name} (Manager)` });
+    // onlyNew: refuses (inside the same transaction as the save) when this parameter already has a value for that shift / day
+    const row = await mergeTankReading({
+      tankId: b.tankId, date: b.date, shiftNo, values, valuesOut, recordedBy: `${manager.name} (Manager)`,
+      onlyNew: true, names: { [param.id]: param.name },
+    });
     return ok(row, 201);
-  } catch (e) { console.error(e); return fail("Failed to save the reading", 500); }
+  } catch (e) {
+    if (e instanceof AlreadyRecordedError) return fail(`${e.names.join(", ")} is already recorded for this shift / day and can't be added again.`, 409);
+    console.error(e);
+    return fail("Failed to save the reading", 500);
+  }
 }
