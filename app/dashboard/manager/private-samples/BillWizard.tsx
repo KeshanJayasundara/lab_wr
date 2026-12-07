@@ -271,7 +271,26 @@ export default function BillWizard({
     try {
       // the "Our ref:" number is taken ONCE per quotation (making the PDF again keeps the same number)
       if (!refNo) {
-        const res = await fetch("/api/manager/private-quotations/ref", { method: "POST" });
+        const res = await fetch("/api/manager/private-quotations/ref", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          // the bill is saved with it (status Processing), so the manager can follow it in "Bill Status"
+          body: JSON.stringify({
+            customerName: name.trim(),
+            customerPhone: phone.trim(),
+            customerEmail: email.trim(),
+            total: calc.total,
+            billDate: date,
+            // what the bill is made of, for the Report
+            category: categoryName,
+            samples: n,
+            lines,
+            transport: transportAmt,
+            subtotal: calc.subtotal,
+            sscl: calc.sscl,
+            vat: calc.vat,
+          }),
+        });
         const json = await res.json().catch(() => null);
         if (!res.ok || !json?.success || typeof json.ref !== "string") throw new Error("ref");
         flushSync(() => setRefNo(json.ref)); // show it in the document before the picture for the PDF is taken
@@ -635,6 +654,14 @@ export default function BillWizard({
           {/* 8 – generated PDF (+ share by e-mail) */}
           {step === ST.PDF && pdfUrl && (
             <div className="space-y-3">
+              {refNo && (
+                <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                  <Check size={14} className="text-emerald-600 shrink-0" />
+                  <span className="font-bold text-emerald-800">Bill {refNo} saved</span>
+                  <span className="rounded-full bg-blue-100 text-blue-700 border border-blue-200 px-2.5 py-0.5 font-bold">Processing</span>
+                  <span className="text-emerald-700/80">Update it later from &ldquo;Bill Status&rdquo;.</span>
+                </div>
+              )}
               {shareOpen && (
                 <div className="rounded-2xl border border-blue-200 bg-blue-50/60 p-4 space-y-3">
                   <p className="text-sm font-bold text-blue-900 flex items-center gap-2">
