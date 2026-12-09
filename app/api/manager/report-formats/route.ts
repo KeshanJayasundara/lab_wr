@@ -7,11 +7,16 @@ import { QUOTATION_KEY } from "@/lib/quotationFormat";
 import {
   getQuotationDetail, getQuotationInForce, QuotationSavePatch, resetQuotationFormat, restoreQuotationVersion, saveQuotationFormat,
 } from "@/lib/quotationFormatStore";
+import { MICROBE_REPORT_KEY } from "@/lib/microbeReportFormat";
+import {
+  getMicrobeDetail, MicrobeSavePatch, resetMicrobeFormat, restoreMicrobeVersion, saveMicrobeFormat,
+} from "@/lib/microbeReportFormatStore";
 
 // GET  /api/manager/report-formats               -> list of report formats
 // GET  /api/manager/report-formats?key=daily-testing -> one format (latest version, version history, parameter list)
 // GET  /api/manager/report-formats?key=private-quotation            -> Private Sample (quotation) format + version history
 // GET  /api/manager/report-formats?key=private-quotation&use=1      -> the version a NEW quotation is printed with (bill wizard)
+// GET  /api/manager/report-formats?key=microorganism-record         -> Microorganism report format + version history + organisms + sample points
 // PUT  /api/manager/report-formats?key=...        -> save changes (body: SavePatch, or { config, newVersion, effectiveFrom, note } for the quotation)
 // POST /api/manager/report-formats?key=...        -> { action: "reset" | "restore", versionId?, effectiveFrom? }
 
@@ -25,6 +30,11 @@ export async function GET(request: Request) {
     if (!key) return NextResponse.json({ success: true, data: await listFormats() });
     if (key === QUOTATION_KEY) {
       const data = params.get("use") ? await getQuotationInForce() : await getQuotationDetail();
+      if (!data) return NextResponse.json({ success: false, error: "Report format not found" }, { status: 404 });
+      return NextResponse.json({ success: true, data }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (key === MICROBE_REPORT_KEY) {
+      const data = await getMicrobeDetail();
       if (!data) return NextResponse.json({ success: false, error: "Report format not found" }, { status: 404 });
       return NextResponse.json({ success: true, data }, { headers: { "Cache-Control": "no-store" } });
     }
@@ -48,6 +58,12 @@ export async function PUT(request: Request) {
       if (!res.ok) return NextResponse.json({ success: false, error: res.error }, { status: res.status });
       return NextResponse.json({ success: true, version: res.version });
     }
+    if (key === MICROBE_REPORT_KEY) {
+      const patch = (await request.json()) as MicrobeSavePatch;
+      const res = await saveMicrobeFormat(patch, manager.name);
+      if (!res.ok) return NextResponse.json({ success: false, error: res.error }, { status: res.status });
+      return NextResponse.json({ success: true, version: res.version });
+    }
     const patch = (await request.json()) as SavePatch;
     const res = await saveFormat(key, patch, manager.name);
     if (!res.ok) return NextResponse.json({ success: false, error: res.error }, { status: res.status });
@@ -68,6 +84,10 @@ export async function POST(request: Request) {
     if (key === QUOTATION_KEY) {
       if (body.action === "reset") version = await resetQuotationFormat(manager.name, body.effectiveFrom);
       else if (body.action === "restore" && typeof body.versionId === "string") version = await restoreQuotationVersion(body.versionId, manager.name);
+      else return NextResponse.json({ success: false, error: "Unknown action" }, { status: 400 });
+    } else if (key === MICROBE_REPORT_KEY) {
+      if (body.action === "reset") version = await resetMicrobeFormat(manager.name, body.effectiveFrom);
+      else if (body.action === "restore" && typeof body.versionId === "string") version = await restoreMicrobeVersion(body.versionId, manager.name);
       else return NextResponse.json({ success: false, error: "Unknown action" }, { status: 400 });
     } else if (body.action === "reset") version = await resetFormat(key, manager.name, body.effectiveFrom);
     else if (body.action === "restore" && typeof body.versionId === "string") version = await restoreVersion(key, body.versionId, manager.name);

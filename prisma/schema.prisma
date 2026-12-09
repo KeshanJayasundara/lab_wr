@@ -247,19 +247,38 @@ model GaliVehicle {
   createdAt     DateTime    @default(now())
 }
 
-model GaliCheck {
+model GaliLocation {
   id        String      @id @default(uuid())
-  vehicleId String
-  vehicle   GaliVehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
-  esValue   Float
-  phValue   Float
-  inRange   Boolean     // true when both ES and PH were inside the allowed range
-  decision  String      // APPROVED or REJECTED
-  values    Json?       // Snapshot of every parameter checked: [{ name, unit, min, max, value, ok }]
-  checkedBy String
+  name      String      // the location as the operator first typed it
+  nameKey   String      @unique // lower-case, single spaces - used to recognise the same location again
+  code      String      @unique // 8 characters, generated automatically from the location
+  checks    GaliCheck[]
+  createdBy String
   createdAt DateTime    @default(now())
+}
 
+model GaliCheck {
+  id         String        @id @default(uuid())
+  vehicleId  String
+  vehicle    GaliVehicle   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  esValue    Float
+  phValue    Float
+  inRange    Boolean       // true when both ES and PH were inside the allowed range
+  decision   String        // APPROVED or REJECTED
+  values     Json?         // Snapshot of every parameter checked: [{ name, unit, min, max, value, ok }]
+  checkedBy  String
+  // Where the vehicle came from. Every visit of the same location gets the next visit number,
+  // and entryCode = location code + visit number (e.g. K7M2QX9A-003).
+  locationId String?
+  location   GaliLocation? @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  visitNo    Int?
+  entryCode  String?       @unique
+  createdAt  DateTime      @default(now())
+
+  @@unique([locationId, visitNo])
   @@index([vehicleId])
+  @@index([locationId])
+  @@index([createdAt])
 }
 
 // 7. Private Sample Billing - price per test parameter (Rs.), grouped by category / sub-category

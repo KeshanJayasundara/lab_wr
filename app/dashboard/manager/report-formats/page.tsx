@@ -5,8 +5,10 @@ import { matchRowParameter, linkRow, splitSample, normName, shortKeys, tankFromU
 import { formatChem } from "@/lib/chemFormat";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import QuotationFormatEditor from "./QuotationFormatEditor";
+import MicrobeFormatEditor from "./MicrobeFormatEditor";
 import { QUOTATION_KEY } from "@/lib/quotationFormat";
-import { Receipt, Wand2, Search, Info, X, FileSpreadsheet, Download, Loader2, Check, AlertTriangle, RotateCcw, Save, History, Table2, Eye, EyeOff, Plus, Trash2, Undo2, Link2, Link2Off, Calculator } from "lucide-react";
+import { MICROBE_REPORT_KEY } from "@/lib/microbeReportFormat";
+import { Microscope, Receipt, Wand2, Search, Info, X, FileSpreadsheet, Download, Loader2, Check, AlertTriangle, RotateCcw, Save, History, Table2, Eye, EyeOff, Plus, Trash2, Undo2, Link2, Link2Off, Calculator } from "lucide-react";
 
 const glass =
   "bg-white/40 backdrop-blur-2xl border border-white/60 shadow-[0_8px_32px_rgba(15,23,42,0.10)] ring-1 ring-inset ring-white/40";
@@ -64,7 +66,10 @@ export default function ManageReportFormatsPage() {
   const [formats, setFormats] = useState<FormatItem[]>([]);
   const [key, setKey] = useState("");
   const isQ = key === QUOTATION_KEY; // the Private Sample (billing) tab is open
+  const isM = key === MICROBE_REPORT_KEY; // the Microorganism tab is open
+  const isOther = isQ || isM; // tabs that have their own editor (everything below the tabs is for Daily Testing)
   const [qDirty, setQDirty] = useState(false); // unsaved changes in the Private Sample editor
+  const [mDirty, setMDirty] = useState(false); // unsaved changes in the Microorganism editor
   const [detail, setDetail] = useState<Detail | null>(null);
   const [cfg, setCfg] = useState<Cfg | null>(null);
   const [tab, setTab] = useState<Tab>("sheet");
@@ -134,7 +139,7 @@ export default function ManageReportFormatsPage() {
         const j = await res.json();
         if (!res.ok || !j.success) throw new Error(j.error || "Could not load the report formats.");
         setFormats(j.data);
-        const first = j.data.find((f: FormatItem) => f.key === DAILY) ?? j.data.find((f: FormatItem) => f.key !== QUOTATION_KEY);
+        const first = j.data.find((f: FormatItem) => f.key === DAILY) ?? j.data.find((f: FormatItem) => f.key !== QUOTATION_KEY && f.key !== MICROBE_REPORT_KEY);
         if (first) { setKey(first.key); await load(first.key); } else setLoading(false);
       } catch (e: any) {
         setError(e.message || "Could not load the report formats."); setLoading(false);
@@ -357,10 +362,10 @@ export default function ManageReportFormatsPage() {
 
   const switchFormat = (k: string) => {
     if (k === key) return;
-    if ((isQ ? qDirty : dirty) && !window.confirm("You have unsaved changes. Switch format and lose them?")) return;
-    setError(""); setNotice(""); setDirty(false); setQDirty(false);
+    if ((isQ ? qDirty : isM ? mDirty : dirty) && !window.confirm("You have unsaved changes. Switch format and lose them?")) return;
+    setError(""); setNotice(""); setDirty(false); setQDirty(false); setMDirty(false);
     setKey(k);
-    if (k !== QUOTATION_KEY) load(k);
+    if (k !== QUOTATION_KEY && k !== MICROBE_REPORT_KEY) load(k);
   };
 
   const exportNow = async () => {
@@ -437,6 +442,7 @@ export default function ManageReportFormatsPage() {
         {[
           { k: DAILY, label: "Daily Testing", Icon: FileSpreadsheet },
           { k: QUOTATION_KEY, label: "Private Sample (Billing)", Icon: Receipt },
+          { k: MICROBE_REPORT_KEY, label: "Microorganism", Icon: Microscope },
         ].map(({ k, label, Icon }) => (
           <button key={k} role="tab" aria-selected={k === key} className={`${btn} ${k === key ? "!bg-blue-600 !text-white !border-blue-600" : ""}`} onClick={() => switchFormat(k)}>
             <Icon size={14} /> {label}
@@ -445,27 +451,28 @@ export default function ManageReportFormatsPage() {
       </div>
 
       {isQ && <QuotationFormatEditor onDirtyChange={setQDirty} />}
+      {isM && <MicrobeFormatEditor onDirtyChange={setMDirty} />}
 
-      {!isQ && error && (
+      {!isOther && error && (
         <div role="alert" className="flex items-start gap-2 rounded-2xl border border-red-300/60 bg-red-50/80 px-4 py-3 text-xs text-red-700">
           <AlertTriangle size={15} className="mt-0.5 flex-shrink-0" /> <span className="flex-1">{error}</span>
           <button type="button" onClick={() => setError("")} aria-label="Dismiss" className="p-0.5 rounded hover:bg-red-100 cursor-pointer"><X size={14} /></button>
         </div>
       )}
-      {!isQ && notice && (
+      {!isOther && notice && (
         <div role="status" className="flex items-start gap-2 rounded-2xl border border-emerald-300/60 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-700">
           <Check size={15} className="mt-0.5 flex-shrink-0" /> <span className="flex-1">{notice}</span>
           <button type="button" onClick={() => setNotice("")} aria-label="Dismiss" className="p-0.5 rounded hover:bg-emerald-100 cursor-pointer"><X size={14} /></button>
         </div>
       )}
 
-      {!isQ && loading && (
+      {!isOther && loading && (
         <div className={`${glass} rounded-3xl p-10 flex items-center justify-center gap-2 text-sm text-slate-600`}>
           <Loader2 className="animate-spin" size={18} /> Loading report format…
         </div>
       )}
 
-      {!isQ && !loading && detail && cfg && (
+      {!isOther && !loading && detail && cfg && (
         <>
           <div className={`${glass} rounded-3xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3`}>
             <div>
