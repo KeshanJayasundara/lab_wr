@@ -121,7 +121,7 @@ export default function ManagerTank() {
   };
   const download = async () => {
     setDownloading(true); setNotice(null);
-    try { await downloadFile(`/api/manager/plant/tank/report?month=${month}${reportTank ? `&tankId=${reportTank}` : ""}`, `Tank-Report-${month}.pdf`); }
+    try { await downloadFile(`/api/manager/plant/tank/report?month=${month}${reportTank ? `&tankId=${reportTank}` : ""}`, `Tank-Operator-Report-${month}.pdf`); }
     catch (err) { fail(err); } finally { setDownloading(false); }
   };
 
@@ -454,7 +454,7 @@ export default function ManagerTank() {
 
       {tab === "report" && (
         <section className={`${glass} rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4`}>
-          <p className="text-xs text-slate-600">Download the readings of a month as a PDF report (same layout as the Gali report). Each tank has its own tables: &quot;every shift&quot; and &quot;once a day&quot; parameters are listed separately, In &amp; Out parameters get an In and an Out column, out-of-range values are shown in red, and each table ends with the Minimum, Average and Maximum of the month.</p>
+          <p className="text-xs text-slate-600">Download the readings of a month as the &quot;Tank Operator Report&quot; PDF (same header and footer as the Gali report). Each tank has its own tables: &quot;every shift&quot; and &quot;once a day&quot; parameters are listed separately, In &amp; Out parameters get an In and an Out column, out-of-range values are shown in red, and each table ends with the Minimum, Average and Maximum of the month.</p>
           <div className="flex flex-col sm:flex-row gap-3 sm:items-end">
             <div className="sm:w-52"><label className="block text-xs font-semibold text-slate-700 mb-1.5">Month</label>
               <input type="month" className={inputClass} value={month} max={colomboToday().slice(0, 7)} onChange={(e) => setMonth(e.target.value)} /></div>

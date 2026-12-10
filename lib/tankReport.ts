@@ -1,17 +1,27 @@
-// Tank Operator monthly report as a PDF. Same look as the Gali report (lib/galiReport.ts): green title, facility lines,
-// month + generated time, summary boxes, shaded table header, striped rows, "Page x of y" footer.
-// No extra npm package is needed - the PDF is written by hand (A4 landscape, Helvetica).
-// Every table uses the full page width; wide tables are split into column groups so every parameter stays readable.
-
+import { jsPDF } from "jspdf";
+import { REPORT_LOGO_PNG_BASE64 } from "@/lib/reportLogo";
 import { monthLabel, type MonthKey } from "@/lib/galiReport";
+import { VACUUM_REPORT_SECTION } from "@/lib/vacuumReport";
 
-const COLOMBO_OFFSET_MS = 5.5 * 60 * 60 * 1000; // lab works on Sri Lanka time (UTC+5:30, no DST)
+// "Tank Operator Report" - monthly PDF of the Tank Operator readings.
+// Header and footer are the same as the Gali report ("Vacuum Check Report", lib/vacuumReport.ts):
+//   header : logo | Tank Operator Report - (year) | Water Reclamation Section(NW)
+//   footer : Page 01 of 01 / Issue 1, Date of issue <the day the report was generated>
+// Body: one block per tank. Inside a tank, "every shift" parameters (rows = day + shift) and "once a day" parameters
+// (rows = day) are separate tables. An In & Out parameter has an In and an Out column, values outside the range are red,
+// and each table ends with the Minimum / Average / Maximum of the month. Columns are built from the tank's parameters,
+// so a parameter the Manager adds later appears in the report by itself.
+
+export const TANK_REPORT_TITLE = "Tank Operator Report";
+export const TANK_REPORT_SECTION = VACUUM_REPORT_SECTION;
+
+const COLOMBO_OFFSET_MS = 5.5 * 60 * 60 * 1000; // everything is printed in Sri Lanka time (UTC+5:30, no DST)
 const pad = (n: number) => String(n).padStart(2, "0");
 
-// "2026-11-20 14:35" in Sri Lanka time
-function formatColombo(value: Date | string) {
+// "2026-12-07" in Sri Lanka time (Date of issue)
+function dateText(value: Date | string) {
   const d = new Date(new Date(value).getTime() + COLOMBO_OFFSET_MS);
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -47,85 +57,19 @@ export type TankReportTank = { name: string; parameters: TankReportParam[]; read
 
 type Color = [number, number, number];
 
-const PAGE_W = 841.89; // A4 landscape (points)
-const PAGE_H = 595.28;
-const MARGIN = 40;
-const ROW_H = 18;
-const HEAD_H = 44; // tallest possible table header (used to check there is room on the page)
-const FOOTER_Y = 24;
-const CONTENT_W = PAGE_W - MARGIN * 2;
-
-const DATE_W = 84;
-const SHIFT_W = 104;
-const BY_MIN = 120; // "Recorded By" gets all the width the value columns do not use
-const VAL_MIN = 70;
-const VAL_MAX = 120;
-
-const GREEN: Color = [0.02, 0.49, 0.33];
-const RED: Color = [0.75, 0.1, 0.1];
-const DARK: Color = [0.1, 0.13, 0.18];
-const GRAY: Color = [0.4, 0.45, 0.5];
-const HEAD_BG: Color = [0.9, 0.95, 0.93];
-const STAT_BG: Color = [0.93, 0.97, 0.95];
-const RED_BG: Color = [1, 0.92, 0.92];
-
-// The built-in PDF font only knows Latin-1 characters - anything else becomes "?"
-function clean(text: string) {
-  return String(text ?? "")
+// The built-in PDF fonts only know Latin-1: anything else is printed as "?"
+const clean = (t: unknown) =>
+  String(t ?? "")
     .replace(/[\r\n\t]+/g, " ")
     .replace(/[^\x20-\x7E\xA0-\xFF]/g, "?");
-}
-
-function esc(text: string) {
-  return clean(text).replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
-}
-
-// Cut text that is too long for its column (approximate Helvetica width)
-function fit(text: string, width: number, size: number) {
-  const t = clean(text);
-  const maxChars = Math.max(1, Math.floor((width - 6) / (size * 0.55)));
-  return t.length > maxChars ? t.slice(0, Math.max(1, maxChars - 1)) + "." : t;
-}
-
-const textWidth = (text: string, size: number, bold = false) => clean(text).length * size * (bold ? 0.58 : 0.54);
-
-const num = (n: number) => (Math.round(n * 100) / 100).toString();
-const rgb = (c: Color) => `${c[0]} ${c[1]} ${c[2]}`;
-
-class Page {
-  ops: string[] = [];
-  text(x: number, y: number, str: string, opts: { size?: number; bold?: boolean; color?: Color } = {}) {
-    const { size = 9, bold = false, color = DARK } = opts;
-    this.ops.push(`BT /${bold ? "F2" : "F1"} ${size} Tf ${rgb(color)} rg ${num(x)} ${num(y)} Td (${esc(str)}) Tj ET`);
-  }
-  rect(x: number, y: number, w: number, h: number, color: Color) {
-    this.ops.push(`${rgb(color)} rg ${num(x)} ${num(y)} ${num(w)} ${num(h)} re f`);
-  }
-  line(x1: number, y1: number, x2: number, y2: number, color: Color, width = 0.5) {
-    this.ops.push(`${rgb(color)} RG ${width} w ${num(x1)} ${num(y1)} m ${num(x2)} ${num(y2)} l S`);
-  }
-}
 
 const isOut = (p: TankReportParam, v: number) => (p.min !== null && v < p.min) || (p.max !== null && v > p.max);
 // "6.5 to 8.5" / "from 0.5" / "up to 5" / "" (no range set)
 const rangeLabel = (p: TankReportParam) =>
   p.min !== null && p.max !== null ? `${p.min} to ${p.max}` : p.min !== null ? `from ${p.min}` : p.max !== null ? `up to ${p.max}` : "";
-// Values are shown with at most 4 decimals, statistics with at most 2
+// Values are printed with at most 4 decimals, statistics with at most 2
 const fmtVal = (v: number) => String(Math.round(v * 10000) / 10000);
 const fmtStat = (v: number) => String(Math.round(v * 100) / 100);
-
-// Facility lines without repeats: "Plant - Kurunegala" + "Kurunegala" becomes just "Plant - Kurunegala"
-function uniqueLines(lines: string[]) {
-  const all = lines.map((l) => l.trim()).filter(Boolean);
-  return all.filter((l, i) => !all.some((o, j) => j !== i && (o.toLowerCase().includes(l.toLowerCase()) && (o.length > l.length || j < i))));
-}
-
-// One table column: a value of a parameter (the In value, or the Out value of an In & Out parameter)
-type Col = { p: TankReportParam; set: "in" | "out"; x: number };
-
-type Item =
-  | { kind: "data"; r: TankReportReading; i: number }
-  | { kind: "stat"; label: string; f: (v: number[]) => number };
 
 const STATS: { label: string; f: (v: number[]) => number }[] = [
   { label: "Minimum", f: (v) => Math.min(...v) },
@@ -133,25 +77,25 @@ const STATS: { label: string; f: (v: number[]) => number }[] = [
   { label: "Maximum", f: (v) => Math.max(...v) },
 ];
 
+type Item = { kind: "data"; r: TankReportReading; i: number } | { kind: "stat"; label: string; f: (v: number[]) => number };
+
 export function buildTankReportPdf(opts: {
   month: MonthKey;
   tanks: TankReportTank[];
   shiftLabels: Record<number, string>;
-  facilityLines?: string[]; // e.g. department name / region (optional)
-  generatedAt?: Date;
+  issuedAt?: Date; // "Date of issue" - the day this report is generated
 }): Uint8Array {
-  const { month, tanks, shiftLabels, facilityLines = [], generatedAt = new Date() } = opts;
+  const { month, tanks, shiftLabels, issuedAt = new Date() } = opts;
 
-  // ---- summary numbers ----
-  let readingRows = 0;
+  // ---- summary numbers (shown at the top of every page) ----
+  let entries = 0;
   let outOfRange = 0;
   const days = new Set<string>();
-  const knownIds = (t: TankReportTank) => new Set(t.parameters.map((p) => p.id));
   for (const t of tanks) {
-    const ids = knownIds(t);
+    const ids = new Set(t.parameters.map((p) => p.id));
     for (const r of t.readings) {
       if (!Object.keys(r.values ?? {}).some((id) => ids.has(id))) continue;
-      readingRows++;
+      entries++;
       days.add(r.date);
       for (const p of t.parameters) {
         const a = r.values?.[p.id];
@@ -162,47 +106,73 @@ export function buildTankReportPdf(opts: {
     }
   }
 
-  const pages: Page[] = [];
-  let page = new Page();
-  pages.push(page);
-  let y = PAGE_H - MARGIN;
+  const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4", compress: true });
+  const W = doc.internal.pageSize.getWidth();
+  const H = doc.internal.pageSize.getHeight();
+  const M = 28;
+  const contentW = W - M * 2;
 
-  const newPage = () => {
-    page = new Page();
-    pages.push(page);
-    y = PAGE_H - MARGIN;
+  const INK: Color = [30, 41, 59];
+  const MUTED: Color = [100, 116, 139];
+  const LINE: Color = [148, 163, 184];
+  const HEAD_BG: Color = [236, 240, 245];
+  const BAND_BG: Color = [222, 236, 230];
+  const STAT_BG: Color = [236, 247, 241];
+  const ZEBRA: Color = [248, 250, 252];
+  const WHITE: Color = [255, 255, 255];
+  const RED_BG: Color = [254, 226, 226];
+  const GREEN: Color = [4, 120, 87];
+  const RED: Color = [185, 28, 28];
+
+  // ---- vertical layout (same banner / footer positions as the Vacuum Check Report) ----
+  const BANNER_Y = 24;
+  const BANNER_H = 58;
+  const INFO_Y = BANNER_Y + BANNER_H + 18;
+  const TABLE_Y = INFO_Y + 12;
+  const FOOT_ROW = 16;
+  const FOOT_Y = H - 24 - FOOT_ROW * 2;
+  const BODY_MAX = FOOT_Y - 8;
+  const ROW_H = 20;
+  const BAND_H = 22;
+
+  // ---- column widths ----
+  const NO_W = 24;
+  const DATE_W = 84;
+  const SHIFT_W = 96;
+  const BY_MIN = 110; // "Recorded By" gets all the width the value columns do not use
+  const VAL_MIN = 62;
+  const VAL_MAX = 110;
+  const FS = 8; // body font size
+
+  const setInk = (c: Color) => doc.setTextColor(c[0], c[1], c[2]);
+  const setFill = (c: Color) => doc.setFillColor(c[0], c[1], c[2]);
+  const wrap = (text: string, w: number) => doc.splitTextToSize(clean(text), Math.max(8, w - 6)) as string[];
+
+  // text that must stay on one line: cut with "." when it does not fit
+  const oneLine = (text: string, w: number) => {
+    let t = clean(text);
+    if (doc.getTextWidth(t) <= w - 6) return t;
+    while (t.length > 1 && doc.getTextWidth(t + ".") > w - 6) t = t.slice(0, -1);
+    return t + ".";
   };
 
-  // ---- first page: title + summary ----
-  page.text(MARGIN, y - 14, "Tank Operator Monthly Report", { size: 18, bold: true, color: GREEN });
-  y -= 22;
-  uniqueLines(facilityLines).forEach((l) => {
-    page.text(MARGIN, y - 12, l, { size: 10, color: GRAY });
-    y -= 14;
-  });
-  page.text(MARGIN, y - 14, `Month: ${monthLabel(month)}`, { size: 12, bold: true });
-  y -= 18;
-  page.text(MARGIN, y - 12, `Generated: ${formatColombo(generatedAt)} (Sri Lanka time)`, { size: 8.5, color: GRAY });
-  y -= 22;
+  let y = TABLE_Y;
+  const newPage = () => {
+    doc.addPage();
+    y = TABLE_Y;
+  };
 
-  const boxW = (CONTENT_W - 30) / 4;
-  const boxes: { label: string; value: number; color: Color }[] = [
-    { label: "Tanks reported", value: tanks.length, color: DARK },
-    { label: "Days with data", value: days.size, color: DARK },
-    { label: "Entries recorded", value: readingRows, color: GREEN },
-    { label: "Values outside the range", value: outOfRange, color: outOfRange > 0 ? RED : GREEN },
-  ];
-  boxes.forEach((b, i) => {
-    const bx = MARGIN + i * (boxW + 10);
-    page.rect(bx, y - 44, boxW, 44, [0.96, 0.97, 0.97]);
-    page.text(bx + 10, y - 16, b.label, { size: 9, color: GRAY });
-    page.text(bx + 10, y - 36, String(b.value), { size: 16, bold: true, color: b.color });
-  });
-  y -= 62;
+  // one bordered cell
+  const cell = (x: number, cy: number, w: number, h: number, fill: Color) => {
+    setFill(fill);
+    doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
+    doc.setLineWidth(0.4);
+    doc.rect(x, cy, w, h, "FD");
+  };
 
   // ---- one block per tank ----
   for (const t of tanks) {
-    const ids = knownIds(t);
+    const ids = new Set(t.parameters.map((p) => p.id));
     const groups = [
       {
         title: "Every shift",
@@ -228,17 +198,22 @@ export function buildTankReportPdf(opts: {
 
     if (groups.length === 0) continue;
 
-    // tank heading (needs room for the heading + one table header + two rows)
-    if (y - (30 + 14 + HEAD_H + ROW_H * 2) < MARGIN + 20) newPage();
-    page.rect(MARGIN, y - 22, CONTENT_W, 22, HEAD_BG);
-    page.text(MARGIN + 8, y - 15, clean(t.name), { size: 11, bold: true, color: GREEN });
-    const countText = `${t.parameters.length} parameter${t.parameters.length === 1 ? "" : "s"}`;
-    page.text(PAGE_W - MARGIN - 8 - textWidth(countText, 8.5), y - 15, countText, { size: 8.5, color: GRAY });
-    y -= 30;
+    // tank band (needs room for the band, one caption, a table header and two rows)
+    if (y + BAND_H + 14 + 44 + ROW_H * 2 > BODY_MAX) newPage();
+    cell(M, y, contentW, BAND_H, BAND_BG);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11);
+    setInk(GREEN);
+    doc.text(clean(t.name), M + 8, y + BAND_H / 2 + 4);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.5);
+    setInk(MUTED);
+    doc.text(`${t.parameters.length} parameter${t.parameters.length === 1 ? "" : "s"}`, M + contentW - 8, y + BAND_H / 2 + 3, { align: "right" });
+    y += BAND_H + 10;
 
     for (const g of groups) {
-      const leftW = DATE_W + (g.withShift ? SHIFT_W : 0);
-      const maxCols = Math.max(2, Math.floor((CONTENT_W - leftW - BY_MIN) / VAL_MIN));
+      const leftW = NO_W + DATE_W + (g.withShift ? SHIFT_W : 0);
+      const maxCols = Math.max(2, Math.floor((contentW - leftW - BY_MIN) / VAL_MIN));
 
       // split the parameters into column groups that fit the page width (an In & Out parameter keeps its two columns together)
       const chunks: TankReportParam[][] = [];
@@ -259,12 +234,13 @@ export function buildTankReportPdf(opts: {
       chunks.forEach((chunk, ci) => {
         const ncols = chunk.reduce((n, p) => n + (p.checkMode === "IN_OUT" ? 2 : 1), 0);
         // the table always fills the page width: value columns share the space (up to VAL_MAX each), "Recorded By" takes the rest
-        const colW = Math.min(VAL_MAX, Math.floor((CONTENT_W - leftW - BY_MIN) / ncols));
-        const byX = MARGIN + leftW + ncols * colW;
-        const byW = MARGIN + CONTENT_W - byX;
+        const colW = Math.min(VAL_MAX, Math.floor((contentW - leftW - BY_MIN) / ncols));
+        const byW = contentW - leftW - ncols * colW;
 
-        const cols: Col[] = [];
-        let cx = MARGIN + leftW;
+        // value columns: x of every parameter + whether it is the In or the Out value
+        type VCol = { p: TankReportParam; set: "in" | "out"; x: number };
+        const cols: VCol[] = [];
+        let cx = M + leftW;
         for (const p of chunk) {
           cols.push({ p, set: "in", x: cx });
           cx += colW;
@@ -273,153 +249,246 @@ export function buildTankReportPdf(opts: {
             cx += colW;
           }
         }
+        const byX = M + leftW + ncols * colW;
 
-        const valuesOf = (c: Col) =>
-          g.rows.map((r) => (c.set === "out" ? r.valuesOut : r.values)?.[c.p.id]).filter((v): v is number => typeof v === "number");
-
-        const items: Item[] = g.rows.map((r, i) => ({ kind: "data", r, i }));
-        if (g.rows.length >= 2) STATS.forEach((s) => items.push({ kind: "stat", label: s.label, f: s.f }));
-
-        // the header is only as tall as it needs to be: unit / range lines are drawn only for parameters that have them
-        const metaOf = (p: TankReportParam) => [p.unit ?? "", rangeLabel(p)].filter(Boolean);
-        const extraLines = Math.max(0, ...chunk.map((p) => (p.checkMode === "IN_OUT" ? (metaOf(p).length > 0 ? 1 : 0) + 1 : metaOf(p).length)));
-        const headH = 26 + extraLines * 9.5;
+        // ---- header: parameter name (wraps), unit and range under it; In & Out parameters get an In | Out sub-row ----
+        const IO_H = 14;
+        const headInfo = chunk.map((p) => {
+          const inOut = p.checkMode === "IN_OUT";
+          const span = inOut ? colW * 2 : colW;
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(FS);
+          const nameLines = wrap(p.name, span).slice(0, 2);
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(FS - 1);
+          const meta = [p.unit ?? "", rangeLabel(p)].filter(Boolean);
+          const metaLines = (inOut ? wrap(meta.join(", "), span) : meta.flatMap((m) => wrap(m, span).slice(0, 1))).slice(0, 2);
+          const contentH = nameLines.length * (FS + 1.5) + metaLines.length * (FS + 0.5) + 8;
+          return { p, inOut, span, nameLines, metaLines, contentH };
+        });
+        const headH = Math.max(30, ...headInfo.map((h) => h.contentH + (h.inOut ? IO_H : 0)));
 
         const subtitle = chunks.length > 1 ? `${g.title} (parameters ${ci + 1} of ${chunks.length})` : g.title;
-        const drawHead = (continued: boolean) => {
-          page.text(MARGIN + 2, y - 9, continued ? `${t.name} - ${subtitle} (continued)` : subtitle, { size: 9, bold: true, color: DARK });
-          y -= 14;
-          const labelY = y - (headH / 2 + 3);
-          page.rect(MARGIN, y - headH, CONTENT_W, headH, HEAD_BG);
-          page.text(MARGIN + 6, labelY, "Date", { size: 8.5, bold: true });
-          if (g.withShift) page.text(MARGIN + DATE_W + 6, labelY, "Shift", { size: 8.5, bold: true });
-          let seen: string | null = null;
-          for (const c of cols) {
-            if (seen !== c.p.id) {
-              seen = c.p.id;
-              const inOut = c.p.checkMode === "IN_OUT";
-              const span = inOut ? colW * 2 : colW;
-              // line 1: the parameter, then its unit and range (only what is set)
-              page.text(c.x + 3, y - 13, fit(c.p.name, span, 8), { size: 8, bold: true });
-              const meta = metaOf(c.p);
-              if (inOut) {
-                if (meta.length > 0) page.text(c.x + 3, y - 23, fit(meta.join(", "), span, 7), { size: 7, color: GRAY });
-              } else {
-                meta.forEach((m, k) => page.text(c.x + 3, y - 23 - k * 9, fit(m, span, 7), { size: 7, color: GRAY }));
-              }
+
+        const drawHeader = (continued: boolean) => {
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(9);
+          setInk(INK);
+          doc.text(continued ? `${clean(t.name)} - ${subtitle} (continued)` : subtitle, M + 2, y + 9);
+          y += 14;
+
+          // left-hand columns + "Recorded By"
+          const fixed: { title: string; x: number; w: number }[] = [
+            { title: "No", x: M, w: NO_W },
+            { title: "Date", x: M + NO_W, w: DATE_W },
+            ...(g.withShift ? [{ title: "Shift", x: M + NO_W + DATE_W, w: SHIFT_W }] : []),
+            { title: "Recorded By", x: byX, w: byW },
+          ];
+          fixed.forEach((c) => {
+            cell(c.x, y, c.w, headH, HEAD_BG);
+            doc.setFont("helvetica", "bold");
+            doc.setFontSize(FS);
+            setInk(INK);
+            doc.text(c.title, c.x + c.w / 2, y + headH / 2 + FS / 3, { align: "center" });
+          });
+
+          // parameter columns
+          let hx = M + leftW;
+          headInfo.forEach((h) => {
+            const rectH = h.inOut ? headH - IO_H : headH;
+            cell(hx, y, h.span, rectH, HEAD_BG);
+            const block = h.nameLines.length * (FS + 1.5) + h.metaLines.length * (FS + 0.5);
+            let ty = y + (rectH - block) / 2 + FS - 1;
+            doc.setFont("helvetica", "bold");
+            doc.setFontSize(FS);
+            setInk(INK);
+            h.nameLines.forEach((ln) => {
+              doc.text(ln, hx + h.span / 2, ty, { align: "center" });
+              ty += FS + 1.5;
+            });
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(FS - 1);
+            setInk(MUTED);
+            h.metaLines.forEach((ln) => {
+              doc.text(ln, hx + h.span / 2, ty - 1, { align: "center" });
+              ty += FS + 0.5;
+            });
+            if (h.inOut) {
+              (["In", "Out"] as const).forEach((label, k) => {
+                cell(hx + k * colW, y + rectH, colW, IO_H, HEAD_BG);
+                doc.setFont("helvetica", "bold");
+                doc.setFontSize(FS - 0.5);
+                setInk(INK);
+                doc.text(label, hx + k * colW + colW / 2, y + rectH + IO_H / 2 + 2.5, { align: "center" });
+              });
             }
-            if (c.p.checkMode === "IN_OUT") page.text(c.x + 3, y - (metaOf(c.p).length > 0 ? 33 : 23), c.set === "in" ? "In" : "Out", { size: 7.5, bold: true, color: GRAY });
-          }
-          page.text(byX + 3, labelY, "Recorded By", { size: 8.5, bold: true });
-          page.line(MARGIN, y - headH, MARGIN + CONTENT_W, y - headH, [0.6, 0.7, 0.66], 0.8);
-          y -= headH;
+            hx += h.span;
+          });
+          y += headH;
         };
 
-        if (y - (14 + HEAD_H + ROW_H * 2) < MARGIN + 20) newPage();
-        drawHead(false);
+        const valuesOf = (c: VCol) =>
+          g.rows.map((r) => (c.set === "out" ? r.valuesOut : r.values)?.[c.p.id]).filter((v): v is number => typeof v === "number");
 
-        let statsStarted = false;
+        const items: Item[] = g.rows.map((r, i) => ({ kind: "data" as const, r, i }));
+        if (g.rows.length >= 2) STATS.forEach((s) => items.push({ kind: "stat", label: s.label, f: s.f }));
+
+        if (y + 14 + headH + ROW_H * 2 > BODY_MAX) newPage();
+        drawHeader(false);
+
         items.forEach((it) => {
-          if (y - ROW_H < MARGIN + 20) {
+          if (y + ROW_H > BODY_MAX) {
             newPage();
-            drawHead(true);
+            drawHeader(true);
           }
-          const ty = y - 12.5;
+          const ty = y + ROW_H / 2 + FS / 3;
 
           if (it.kind === "data") {
             const r = it.r;
-            if (it.i % 2 === 1) page.rect(MARGIN, y - ROW_H, CONTENT_W, ROW_H, [0.975, 0.98, 0.98]);
-            // values outside the range get a light red cell + red bold text
+            const base = it.i % 2 === 1 ? ZEBRA : WHITE;
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(FS);
+
+            cell(M, y, NO_W, ROW_H, base);
+            setInk(MUTED);
+            doc.text(String(it.i + 1), M + NO_W / 2, ty, { align: "center" });
+
+            cell(M + NO_W, y, DATE_W, ROW_H, base);
+            setInk(INK);
+            doc.text(oneLine(formatDay(r.date), DATE_W), M + NO_W + 3, ty);
+
+            if (g.withShift) {
+              cell(M + NO_W + DATE_W, y, SHIFT_W, ROW_H, base);
+              setInk(INK);
+              doc.text(oneLine(shiftLabels[r.shiftNo] ?? `Shift ${r.shiftNo}`, SHIFT_W), M + NO_W + DATE_W + 3, ty);
+            }
+
             for (const c of cols) {
               const v = (c.set === "out" ? r.valuesOut : r.values)?.[c.p.id];
-              if (typeof v === "number" && isOut(c.p, v)) page.rect(c.x, y - ROW_H + 1, colW, ROW_H - 1, RED_BG);
+              const bad = typeof v === "number" && isOut(c.p, v);
+              cell(c.x, y, colW, ROW_H, bad ? RED_BG : base);
+              if (typeof v === "number") {
+                doc.setFont("helvetica", bad ? "bold" : "normal");
+                setInk(bad ? RED : INK);
+                doc.text(fmtVal(v), c.x + colW / 2, ty, { align: "center" });
+              } else {
+                doc.setFont("helvetica", "normal");
+                setInk(MUTED);
+                doc.text("-", c.x + colW / 2, ty, { align: "center" });
+              }
             }
-            page.text(MARGIN + 6, ty, formatDay(r.date), { size: 8.5 });
-            if (g.withShift) page.text(MARGIN + DATE_W + 6, ty, fit(shiftLabels[r.shiftNo] ?? `Shift ${r.shiftNo}`, SHIFT_W, 8.5), { size: 8.5 });
-            for (const c of cols) {
-              const v = (c.set === "out" ? r.valuesOut : r.values)?.[c.p.id];
-              if (typeof v === "number") page.text(c.x + 3, ty, fit(fmtVal(v), colW, 8.5), { size: 8.5, bold: isOut(c.p, v), color: isOut(c.p, v) ? RED : DARK });
-              else page.text(c.x + 3, ty, "-", { size: 8.5, color: GRAY });
-            }
-            page.text(byX + 3, ty, fit(r.recordedBy, byW, 8), { size: 8, color: GRAY });
-            page.line(MARGIN, y - ROW_H, MARGIN + CONTENT_W, y - ROW_H, [0.88, 0.9, 0.9], 0.4);
+
+            cell(byX, y, byW, ROW_H, base);
+            doc.setFont("helvetica", "normal");
+            setInk(MUTED);
+            doc.text(oneLine(r.recordedBy, byW), byX + 3, ty);
           } else {
             // Minimum / Average / Maximum of the month for every value column
-            if (!statsStarted) {
-              statsStarted = true;
-              page.line(MARGIN, y, MARGIN + CONTENT_W, y, [0.6, 0.7, 0.66], 0.8);
-            }
-            page.rect(MARGIN, y - ROW_H, CONTENT_W, ROW_H, STAT_BG);
-            page.text(MARGIN + 6, ty, it.label, { size: 8.5, bold: true, color: GREEN });
+            cell(M, y, leftW, ROW_H, STAT_BG);
+            doc.setFont("helvetica", "bold");
+            doc.setFontSize(FS);
+            setInk(GREEN);
+            doc.text(it.label, M + 6, ty);
             for (const c of cols) {
+              cell(c.x, y, colW, ROW_H, STAT_BG);
               const v = valuesOf(c);
+              doc.setFont("helvetica", "bold");
               if (v.length === 0) {
-                page.text(c.x + 3, ty, "-", { size: 8.5, color: GRAY });
-                continue;
+                setInk(MUTED);
+                doc.text("-", c.x + colW / 2, ty, { align: "center" });
+              } else {
+                const x = it.f(v);
+                setInk(isOut(c.p, x) ? RED : INK);
+                doc.text(fmtStat(x), c.x + colW / 2, ty, { align: "center" });
               }
-              const x = it.f(v);
-              page.text(c.x + 3, ty, fit(fmtStat(x), colW, 8.5), { size: 8.5, bold: true, color: isOut(c.p, x) ? RED : DARK });
             }
-            page.line(MARGIN, y - ROW_H, MARGIN + CONTENT_W, y - ROW_H, [0.82, 0.88, 0.85], 0.4);
+            cell(byX, y, byW, ROW_H, STAT_BG);
           }
-          y -= ROW_H;
+          y += ROW_H;
         });
-        y -= 16; // gap before the next table
+        y += 14; // gap before the next table
       });
     }
-
-    y -= 4;
+    y += 4;
   }
 
-  if (readingRows === 0) {
-    page.text(MARGIN + 6, y - 14, "No tank readings were recorded in this month.", { size: 10, color: GRAY });
+  // ---- closing note / empty month ----
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8);
+  setInk(MUTED);
+  if (entries === 0) {
+    doc.setFontSize(10);
+    doc.text("No tank readings were recorded in this month.", M + 6, y + 14);
   } else {
-    if (y - 14 < MARGIN + 20) newPage();
-    page.text(
-      MARGIN + 2,
-      y - 10,
-      "Values outside the configured range are shown in red. Minimum / Average / Maximum are calculated from the entries of this month. \"Once a day\" parameters are listed in their own table.",
-      { size: 8, color: GRAY },
+    if (y + 12 > BODY_MAX) newPage();
+    doc.text(
+      "Values outside the configured range are shown in red. Minimum / Average / Maximum are worked out from this month's entries.",
+      M + 2,
+      y + 8,
     );
   }
 
-  // ---- footer on every page ----
-  pages.forEach((p, i) => {
-    p.line(MARGIN, FOOTER_Y + 12, PAGE_W - MARGIN, FOOTER_Y + 12, [0.85, 0.87, 0.87], 0.5);
-    p.text(MARGIN, FOOTER_Y, `Tank Operator Monthly Report - ${monthLabel(month)}`, { size: 8, color: GRAY });
-    p.text(PAGE_W - MARGIN - 50, FOOTER_Y, `Page ${i + 1} of ${pages.length}`, { size: 8, color: GRAY });
-  });
+  // ---- header + footer on every page (so the page count is known) ----
+  const pageCount = doc.getNumberOfPages();
+  const monthText = monthLabel(month);
+  const issue = dateText(issuedAt);
 
-  // ---- assemble the PDF file ----
-  // object layout: 1 catalog, 2 pages, 3 font, 4 bold font, then (page, content) pairs
-  const objects: string[] = [];
-  const pageObjIds = pages.map((_, i) => 5 + i * 2);
-  objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
-  objects[2] = `<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pages.length} >>`;
-  objects[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
-  objects[4] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>";
-  pages.forEach((p, i) => {
-    const pageId = 5 + i * 2;
-    const contentId = pageId + 1;
-    const stream = p.ops.join("\n");
-    objects[pageId] =
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] ` +
-      `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`;
-    objects[contentId] = `<< /Length ${Buffer.byteLength(stream, "latin1")} >>\nstream\n${stream}\nendstream`;
-  });
+  for (let p = 1; p <= pageCount; p++) {
+    doc.setPage(p);
+    doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
+    doc.setLineWidth(0.8);
 
-  let out = "%PDF-1.4\n";
-  const offsets: number[] = [];
-  for (let id = 1; id < objects.length; id++) {
-    offsets[id] = Buffer.byteLength(out, "latin1");
-    out += `${id} 0 obj\n${objects[id]}\nendobj\n`;
+    // banner: [logo] | title / section
+    const LOGO_W = 64;
+    doc.rect(M, BANNER_Y, contentW, BANNER_H);
+    doc.line(M + LOGO_W, BANNER_Y, M + LOGO_W, BANNER_Y + BANNER_H);
+    doc.addImage(`data:image/png;base64,${REPORT_LOGO_PNG_BASE64}`, "PNG", M + 7, BANNER_Y + 5, 48, 48, "office-logo");
+    const bx = M + LOGO_W + (contentW - LOGO_W) / 2;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(17);
+    setInk(INK);
+    doc.text(`${TANK_REPORT_TITLE} - (${month.year})`, bx, BANNER_Y + 26, { align: "center" });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(11);
+    setInk(MUTED);
+    doc.text(TANK_REPORT_SECTION, bx, BANNER_Y + 44, { align: "center" });
+
+    // month + summary (the number of values outside the range turns red when there are any)
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11);
+    setInk(INK);
+    doc.text(`Month: ${monthText}`, M, INFO_Y);
+    const summary: { label: string; value: string; color: Color }[] = [
+      { label: "Tanks", value: String(tanks.length), color: INK },
+      { label: "Days with data", value: String(days.size), color: INK },
+      { label: "Entries", value: String(entries), color: INK },
+      { label: "Out of range", value: String(outOfRange), color: outOfRange > 0 ? RED : INK },
+    ];
+    let rx = W - M;
+    doc.setFontSize(8.5);
+    for (let i = summary.length - 1; i >= 0; i--) {
+      doc.setFont("helvetica", "bold");
+      setInk(summary[i].color);
+      doc.text(summary[i].value, rx, INFO_Y, { align: "right" });
+      rx -= doc.getTextWidth(summary[i].value) + 4;
+      doc.setFont("helvetica", "normal");
+      setInk(MUTED);
+      const lab = `${summary[i].label}:`;
+      doc.text(lab, rx, INFO_Y, { align: "right" });
+      rx -= doc.getTextWidth(lab) + 16;
+    }
+
+    // footer: two boxed rows, like the office sheet
+    doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
+    doc.setLineWidth(0.8);
+    doc.rect(M, FOOT_Y, contentW, FOOT_ROW * 2);
+    doc.line(M, FOOT_Y + FOOT_ROW, M + contentW, FOOT_Y + FOOT_ROW);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    setInk(INK);
+    doc.text(`Page ${pad(p)} of ${pad(pageCount)}`, W / 2, FOOT_Y + FOOT_ROW - 5, { align: "center" });
+    doc.text(`Issue 1, Date of issue ${issue}`, W / 2, FOOT_Y + FOOT_ROW * 2 - 5, { align: "center" });
   }
-  const xrefAt = Buffer.byteLength(out, "latin1");
-  out += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
-  for (let id = 1; id < objects.length; id++) {
-    out += `${String(offsets[id]).padStart(10, "0")} 00000 n \n`;
-  }
-  out += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`;
 
-  return new Uint8Array(Buffer.from(out, "latin1"));
+  return new Uint8Array(doc.output("arraybuffer"));
 }

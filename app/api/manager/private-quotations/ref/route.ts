@@ -38,6 +38,7 @@ export async function POST(request: Request) {
   if (!customerName) return fail("The customer name is missing", 400);
   const customerPhone = clean(body.customerPhone, 40) || null;
   const customerEmail = clean(body.customerEmail, 254) || null;
+  const customerAddress = clean(body.customerAddress, 400) || null;
   const totalNum = Number(body.total);
   const total = Number.isFinite(totalNum) && totalNum >= 0 ? Math.round(totalNum * 100) / 100 : 0;
   const money = (v: unknown) => {
@@ -70,6 +71,7 @@ export async function POST(request: Request) {
             customerName,
             customerPhone,
             customerEmail,
+            customerAddress,
             total,
             category,
             samples,

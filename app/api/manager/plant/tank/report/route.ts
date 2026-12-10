@@ -5,9 +5,10 @@ import { ensureShifts } from "@/lib/plantConfig";
 import { buildTankReportPdf } from "@/lib/tankReport";
 import { guard, unauthorized, fail } from "../../_h";
 
-// GET ?month=YYYY-MM[&tankId=] -> the monthly Tank Operator report as a PDF (same layout as the Gali report)
-// Every tank gets its own tables: "every shift" parameters (rows = day + shift) and "once a day" parameters (rows = day),
-// an In and an Out column for In & Out parameters, values outside the range in red, and Minimum / Average / Maximum rows.
+// GET ?month=YYYY-MM[&tankId=] -> the monthly "Tank Operator Report" as a PDF.
+// Same header + footer as the Gali report (Vacuum Check Report). Every tank gets its own tables: "every shift" parameters
+// (rows = day + shift) and "once a day" parameters (rows = day), an In and an Out column for In & Out parameters,
+// values outside the range in red, and Minimum / Average / Maximum rows.
 export async function GET(request: Request) {
   if (!(await guard(request))) return unauthorized();
   const sp = new URL(request.url).searchParams;
@@ -16,7 +17,7 @@ export async function GET(request: Request) {
   const tankId = sp.get("tankId");
   try {
     const mm = `${month.year}-${String(month.month).padStart(2, "0")}`;
-    const [shifts, tanks, facility] = await Promise.all([
+    const [shifts, tanks] = await Promise.all([
       ensureShifts(),
       prisma.plantTank.findMany({
         where: tankId ? { id: tankId } : {},
@@ -26,15 +27,13 @@ export async function GET(request: Request) {
           readings: { where: { date: { startsWith: mm } }, orderBy: [{ date: "asc" }, { shiftNo: "asc" }] },
         },
       }),
-      prisma.facilityProfile.findUnique({ where: { id: "singleton" } }).catch(() => null),
     ]);
     const withData = tanks.filter((t) => t.readings.length > 0);
     if (withData.length === 0) return fail("No tank readings were recorded in the selected month.", 404);
 
-    const facilityLines = [facility?.departmentName, facility?.region].filter((v): v is string => !!v && v.trim() !== "");
     const pdf = buildTankReportPdf({
       month,
-      facilityLines,
+      issuedAt: new Date(), // Date of issue = the day the report is generated
       shiftLabels: Object.fromEntries(shifts.map((s) => [s.shiftNo, s.label])),
       tanks: withData.map((t) => ({
         name: t.name,
@@ -51,7 +50,7 @@ export async function GET(request: Request) {
     return new NextResponse(pdf as unknown as BodyInit, {
       headers: {
         "Content-Type": "application/pdf",
-        "Content-Disposition": `attachment; filename="Tank-Report-${mm}.pdf"`,
+        "Content-Disposition": `attachment; filename="Tank-Operator-Report-${mm}.pdf"`,
         "Cache-Control": "no-store",
       },
     });

@@ -4,16 +4,34 @@ import { prisma } from "@/lib/prisma";
 import { verifyPlantOperator } from "@/lib/plantOperatorAuth";
 import { evaluateGaliParams } from "@/lib/galiRanges";
 import { getGaliParameters } from "@/lib/plantConfig";
+import { isDateStr } from "@/lib/plantConfig";
 import { colomboMonthRange, currentColomboMonth } from "@/lib/galiReport";
+import { cleanLocationName, entryCodeOf, locationCode, locationKey, LOCATION_MAX_LENGTH } from "@/lib/galiLocation";
 
-// GET: Gali checks of the CURRENT month only (Sri Lanka time)
+// GET -> always an ARRAY of checks, newest first:
+//   no date          : the CURRENT month (Sri Lanka time) - the Plant Operator dashboard counts use this
+//   ?date=YYYY-MM-DD : only that ONE day - the "Recent Gully Checks" list uses this
 export async function GET(request: Request) {
   const operator = await verifyPlantOperator(request);
   if (!operator) {
     return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
   }
+  const date = new URL(request.url).searchParams.get("date");
   try {
-    const { start, end } = colomboMonthRange(currentColomboMonth());
+    let start: Date;
+    let end: Date;
+    if (date === null) {
+      ({ start, end } = colomboMonthRange(currentColomboMonth()));
+    } else {
+      if (!isDateStr(date)) {
+        return NextResponse.json({ success: false, error: "Invalid date" }, { status: 400 });
+      }
+      start = new Date(`${date}T00:00:00+05:30`);
+      if (Number.isNaN(start.getTime())) {
+        return NextResponse.json({ success: false, error: "Invalid date" }, { status: 400 });
+      }
+      end = new Date(start.getTime() + 24 * 3600 * 1000);
+    }
     const checks = await prisma.galiCheck.findMany({
       where: { createdAt: { gte: start, lt: end } },
       orderBy: { createdAt: "desc" },
@@ -26,7 +44,9 @@ export async function GET(request: Request) {
         decision: true,
         checkedBy: true,
         createdAt: true,
+        entryCode: true,
         vehicle: { select: { vehicleNumber: true } },
+        location: { select: { name: true, code: true } },
       },
     });
     return NextResponse.json({ success: true, data: checks }, { status: 200 });
@@ -37,7 +57,7 @@ export async function GET(request: Request) {
 }
 
 // POST: save a check + the operator's decision (APPROVED / REJECTED)
-// body: { vehicleId, values: { [parameterId]: "5.2", ... }, decision }
+// body: { vehicleId, location, values: { [parameterId]: "5.2", ... }, decision }
 export async function POST(request: Request) {
   const operator = await verifyPlantOperator(request);
   if (!operator) {
@@ -50,8 +70,16 @@ export async function POST(request: Request) {
     const rawValues: Record<string, unknown> =
       body.values && typeof body.values === "object" && !Array.isArray(body.values) ? body.values : {};
 
+    const locationName = cleanLocationName(typeof body.location === "string" ? body.location : "");
+
     if (!vehicleId) {
       return NextResponse.json({ success: false, error: "Select a vehicle first" }, { status: 400 });
+    }
+    if (!locationName) {
+      return NextResponse.json({ success: false, error: "Enter the location the vehicle came from" }, { status: 400 });
+    }
+    if (locationName.length > LOCATION_MAX_LENGTH) {
+      return NextResponse.json({ success: false, error: `Location is too long (max ${LOCATION_MAX_LENGTH} characters)` }, { status: 400 });
     }
     if (decision !== "APPROVED" && decision !== "REJECTED") {
       return NextResponse.json({ success: false, error: "Invalid decision" }, { status: 400 });
@@ -91,19 +119,56 @@ export async function POST(request: Request) {
     // The old ES / PH columns (used by the monthly PDF) are still filled when those parameters exist
     const pick = (n: string) => results.find((r) => r.name.trim().toUpperCase() === n)?.value ?? 0;
 
-    const check = await prisma.galiCheck.create({
-      data: {
-        vehicleId,
-        esValue: pick("ES"),
-        phValue: pick("PH"),
-        values: snapshot as unknown as Prisma.InputJsonValue,
-        inRange: approved,
-        decision,
-        checkedBy: operator.name,
-      },
-      select: { id: true },
-    });
-    return NextResponse.json({ success: true, data: check }, { status: 201 });
+    // Find the location (or create it with its 8-character code) and give this visit the next number.
+    // If two operators save for the same location at the same moment, the unique index makes one of them
+    // retry, so a visit number is never used twice.
+    const key = locationKey(locationName);
+    let check: { id: string; entryCode: string | null; locationCode: string } | null = null;
+    for (let attempt = 0; attempt < 5 && !check; attempt++) {
+      try {
+        check = await prisma.$transaction(async (tx) => {
+          let loc = await tx.galiLocation.findUnique({ where: { nameKey: key }, select: { id: true, code: true } });
+          if (!loc) {
+            // Same text always gives the same code; a different salt is only needed if another location already owns it
+            let salt = 0;
+            while (!loc) {
+              const code = locationCode(key, salt);
+              if (await tx.galiLocation.findUnique({ where: { code }, select: { id: true } })) {
+                salt++;
+                continue;
+              }
+              loc = await tx.galiLocation.create({
+                data: { name: locationName, nameKey: key, code, createdBy: operator.name },
+                select: { id: true, code: true },
+              });
+            }
+          }
+          const last = await tx.galiCheck.aggregate({ where: { locationId: loc.id }, _max: { visitNo: true } });
+          const visitNo = (last._max.visitNo ?? 0) + 1;
+          const entryCode = entryCodeOf(loc.code, visitNo);
+          const created = await tx.galiCheck.create({
+            data: {
+              vehicleId,
+              esValue: pick("ES"),
+              phValue: pick("PH"),
+              values: snapshot as unknown as Prisma.InputJsonValue,
+              inRange: approved,
+              decision,
+              checkedBy: operator.name,
+              locationId: loc.id,
+              visitNo,
+              entryCode,
+            },
+            select: { id: true, entryCode: true },
+          });
+          return { ...created, locationCode: loc.code };
+        });
+      } catch (e) {
+        if ((e as { code?: string })?.code === "P2002" && attempt < 4) continue; // somebody saved at the same moment - try again
+        throw e;
+      }
+    }
+    return NextResponse.json({ success: true, data: { id: check!.id, entryCode: check!.entryCode, locationCode: check!.locationCode, location: locationName } }, { status: 201 });
   } catch (error) {
     console.error("GALI CHECKS POST ERROR:", error);
     return NextResponse.json({ success: false, error: "Failed to save the check" }, { status: 500 });

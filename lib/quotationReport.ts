@@ -6,10 +6,16 @@ export type ReportBill = {
   refNo: string;
   billDate: string; // YYYY-MM-DD
   customerName: string;
+  customerAddress: string | null;
+  customerPhone: string | null;
+  customerEmail: string | null;
+  receiptNo: string | null; // receipt number typed when the bill was started
+  parameters: string[]; // the checked parameters (tests) of the bill
   category: string | null;
   samples: number;
   tests: number; // how many tests are on the bill
   testsAmount: number; // tests only (Rs.)
+  testCost: number | null; // prices of the selected tests only; null = an older bill that did not save them
   transport: number;
   sscl: number;
   vat: number;

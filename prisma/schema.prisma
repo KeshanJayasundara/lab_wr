@@ -193,6 +193,7 @@ model PrivateQuotation {
   customerName  String
   customerPhone String?
   customerEmail String?
+  customerAddress String?  // address typed in the bill (Customer step)
   total         Float     // bill total in Rs. (with SSCL + VAT)
   // what the bill is made of (used by the Report): tests + transport = subtotal, then SSCL and VAT on top
   category      String?   // price category of the tests, e.g. "Potable Water"
@@ -204,6 +205,7 @@ model PrivateQuotation {
   lines         Json?     // [{ name, cost }]: the tests on the bill (cost already x number of samples)
   billDate      String?   // date printed on the bill, YYYY-MM-DD
   status        String    @default("PROCESSING")
+  receiptNo     String?   // receipt number typed by the manager; required before the bill can be Started
   startedAt     DateTime?
   startedBy     String?
   completedAt   DateTime?
@@ -247,19 +249,38 @@ model GaliVehicle {
   createdAt     DateTime    @default(now())
 }
 
-model GaliCheck {
+model GaliLocation {
   id        String      @id @default(uuid())
-  vehicleId String
-  vehicle   GaliVehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
-  esValue   Float
-  phValue   Float
-  inRange   Boolean     // true when both ES and PH were inside the allowed range
-  decision  String      // APPROVED or REJECTED
-  values    Json?       // Snapshot of every parameter checked: [{ name, unit, min, max, value, ok }]
-  checkedBy String
+  name      String      // the location as the operator first typed it
+  nameKey   String      @unique // lower-case, single spaces - used to recognise the same location again
+  code      String      @unique // 8 characters, generated automatically from the location
+  checks    GaliCheck[]
+  createdBy String
   createdAt DateTime    @default(now())
+}
 
+model GaliCheck {
+  id         String        @id @default(uuid())
+  vehicleId  String
+  vehicle    GaliVehicle   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  esValue    Float
+  phValue    Float
+  inRange    Boolean       // true when both ES and PH were inside the allowed range
+  decision   String        // APPROVED or REJECTED
+  values     Json?         // Snapshot of every parameter checked: [{ name, unit, min, max, value, ok }]
+  checkedBy  String
+  // Where the vehicle came from. Every visit of the same location gets the next visit number,
+  // and entryCode = location code + visit number (e.g. K7M2QX9A-003).
+  locationId String?
+  location   GaliLocation? @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  visitNo    Int?
+  entryCode  String?       @unique
+  createdAt  DateTime      @default(now())
+
+  @@unique([locationId, visitNo])
   @@index([vehicleId])
+  @@index([locationId])
+  @@index([createdAt])
 }
 
 // 7. Private Sample Billing - price per test parameter (Rs.), grouped by category / sub-category

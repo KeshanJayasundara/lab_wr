@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyManagerUser } from "@/lib/managerAuth";
-import { isQuotationStatus, QUOTATION_STATUSES } from "@/lib/quotationStatus";
+import { isQuotationStatus, QUOTATION_STATUSES, testCostOf } from "@/lib/quotationStatus";
 import type { BillReport, ReportBill } from "@/lib/quotationReport";
 
 const fail = (error: string, status: number) => NextResponse.json({ success: false, error }, { status });
+const DB_HINT = "The database is not updated yet (the new receiptNo column is missing). Stop the server, run: npx prisma db push, then npx prisma generate, then npm run dev.";
+// Prisma P2022 / P2021 = a column / table of the schema does not exist in the database yet
+const isSchemaMismatch = (e: unknown) => ["P2022", "P2021"].includes((e as { code?: string })?.code ?? "");
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -34,7 +37,8 @@ export async function GET(request: Request) {
 
   try {
     const rows = await prisma.privateQuotation.findMany({
-      where: { billDate: { gte: from, lte: to } },
+      // only bills that were STARTED in "Bill Status" (Pending / Complete), not the ones still Processing
+      where: { billDate: { gte: from, lte: to }, status: { in: ["PENDING", "COMPLETE"] } },
       orderBy: [{ billDate: "asc" }, { createdAt: "asc" }],
       take: MAX_ROWS + 1,
     });
@@ -46,10 +50,18 @@ export async function GET(request: Request) {
       refNo: r.refNo,
       billDate: r.billDate ?? r.createdAt.toISOString().slice(0, 10),
       customerName: r.customerName,
+      customerAddress: r.customerAddress,
+      customerPhone: r.customerPhone,
+      customerEmail: r.customerEmail,
+      receiptNo: r.receiptNo,
+      parameters: Array.isArray(r.lines)
+        ? Array.from(new Set((r.lines as unknown[]).map((l) => (typeof (l as { name?: unknown })?.name === "string" ? (l as { name: string }).name.trim() : "")).filter(Boolean)))
+        : [],
       category: r.category,
       samples: r.samples,
       tests: Array.isArray(r.lines) ? r.lines.length : 0,
       testsAmount: round2(Math.max(0, r.subtotal - r.transport)),
+      testCost: testCostOf(r),
       transport: r.transport,
       sscl: r.sscl,
       vat: r.vat,
@@ -148,6 +160,6 @@ export async function GET(request: Request) {
     return NextResponse.json({ success: true, data: report });
   } catch (error) {
     console.error("GET /api/manager/private-quotations/report failed:", (error as { code?: string })?.code, error);
-    return fail("Failed to build the report", 500);
+    return fail(isSchemaMismatch(error) ? DB_HINT : "Failed to build the report", 500);
   }
 }

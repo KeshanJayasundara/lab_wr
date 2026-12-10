@@ -1,33 +1,64 @@
 import { NextResponse } from "next/server";
+import { colomboDayRange, dayText, parseDayParam, parseMonthParam } from "@/lib/galiReport";
+import { vacuumReportForMonth, vacuumReportForRange } from "@/lib/vacuumReportData";
 import { prisma } from "@/lib/prisma";
-import { buildGaliReportPdf, colomboMonthRange, parseMonthParam } from "@/lib/galiReport";
-import { guard, unauthorized, fail } from "../../_h";
+import { guard, unauthorized, ok, fail } from "../../_h";
 
-// GET ?month=YYYY-MM -> monthly Gali PDF (same layout the operator gets)
+const MAX_DAYS = 366; // one year is plenty for a PDF
+
+// Manager "Vacuum Check Report" (same layout the Plant Operator gets, but with filters).
+//   ?month=YYYY-MM                  -> one calendar month
+//   ?from=YYYY-MM-DD&to=YYYY-MM-DD  -> any date range (both days included)
+//   &locationId=<id>                -> optional: only the checks of ONE location (leave out = all locations)
+//   ?locations=1                    -> JSON list of every Gully location (for the Location dropdown)
 export async function GET(request: Request) {
   if (!(await guard(request))) return unauthorized();
-  const month = parseMonthParam(new URL(request.url).searchParams.get("month"));
-  if (!month) return fail("Select a valid month");
+  const q = new URL(request.url).searchParams;
+  const locationId = q.get("locationId")?.trim() || null;
+
+  if (q.get("locations")) {
+    try {
+      const rows = await prisma.galiLocation.findMany({
+        orderBy: { name: "asc" },
+        select: { id: true, name: true, code: true, _count: { select: { checks: true } } },
+      });
+      return ok(rows.map((r) => ({ id: r.id, name: r.name, code: r.code, checks: r._count.checks })));
+    } catch (e) {
+      console.error(e);
+      return fail("Failed to load locations", 500);
+    }
+  }
+
   try {
-    const { start, end } = colomboMonthRange(month);
-    const checks = await prisma.galiCheck.findMany({
-      where: { createdAt: { gte: start, lt: end } },
-      orderBy: { createdAt: "asc" },
-      select: { esValue: true, phValue: true, decision: true, checkedBy: true, createdAt: true, vehicle: { select: { vehicleNumber: true } } },
-    });
-    if (checks.length === 0) return fail("No Gali checks were recorded in the selected month.", 404);
-    const facility = await prisma.facilityProfile.findUnique({ where: { id: "singleton" } }).catch(() => null);
-    const facilityLines = [facility?.departmentName, facility?.region].filter((v): v is string => !!v && v.trim() !== "");
-    const pdf = buildGaliReportPdf({
-      month, facilityLines,
-      rows: checks.map((c) => ({ createdAt: c.createdAt, vehicleNumber: c.vehicle.vehicleNumber, esValue: c.esValue, phValue: c.phValue, decision: c.decision, checkedBy: c.checkedBy })),
-    });
+    let pdf: Uint8Array | null;
+    let name: string;
+
+    if (q.get("from") || q.get("to")) {
+      const from = parseDayParam(q.get("from"));
+      const to = parseDayParam(q.get("to"));
+      if (!from || !to) return fail("Select a valid From and To date");
+      const { start, end } = colomboDayRange(from, to);
+      if (end <= start) return fail("The From date must be before the To date");
+      if ((end.getTime() - start.getTime()) / 86_400_000 > MAX_DAYS) return fail(`Select a period of at most ${MAX_DAYS} days`);
+      pdf = await vacuumReportForRange(from, to, locationId);
+      name = `Vacuum-Check-Report-${dayText(from)}_to_${dayText(to)}`;
+    } else {
+      const month = parseMonthParam(q.get("month"));
+      if (!month) return fail("Select a valid month or date range");
+      pdf = await vacuumReportForMonth(month, locationId);
+      name = `Vacuum-Check-Report-${month.year}-${String(month.month).padStart(2, "0")}`;
+    }
+
+    if (!pdf) return fail("No Gully checks were recorded for the selected period / location.", 404);
     return new NextResponse(pdf as unknown as BodyInit, {
       headers: {
         "Content-Type": "application/pdf",
-        "Content-Disposition": `attachment; filename="Gali-Report-${month.year}-${String(month.month).padStart(2, "0")}.pdf"`,
+        "Content-Disposition": `attachment; filename="${name}${locationId ? "-location" : ""}.pdf"`,
         "Cache-Control": "no-store",
       },
     });
-  } catch (e) { console.error(e); return fail("Failed to generate the report", 500); }
+  } catch (e) {
+    console.error(e);
+    return fail("Failed to generate the report", 500);
+  }
 }

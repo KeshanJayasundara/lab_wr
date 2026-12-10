@@ -3,15 +3,20 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, FileDown, PlusCircle, Save, Trash2, Truck } from "lucide-react";
+import { ArrowLeft, FileDown, MapPin, PlusCircle, Save, Trash2, Truck } from "lucide-react";
 import {
-  api, btnDanger, btnGhost, btnPrimary, colomboToday, downloadFile, glass, inputClass,
+  api, btnDanger, btnGhost, btnPrimary, colomboToday, downloadFile, glass, GlassDropdown, inputClass,
   NoticeBox, PageTitle, send, Spinner, Tabs, type Notice,
 } from "@/components/manager/plant/ui";
 
 type Param = { id: string; name: string; unit: string | null; min: number; max: number };
 type Check = { id: string; esValue: number; phValue: number; decision: string; checkedBy: string; createdAt: string; vehicle: { vehicleNumber: string } };
 type Tab = "parameters" | "daily" | "report";
+type Loc = { id: string; name: string; code: string; checks: number };
+type Mode = "month" | "range";
+
+// "2026-12-09" minus n days (plain calendar maths, no time zones involved)
+const minusDays = (ymd: string, n: number) => new Date(Date.parse(`${ymd}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
 
 export default function ManagerGali() {
   const [tab, setTab] = useState<Tab>("parameters");
@@ -33,14 +38,31 @@ export default function ManagerGali() {
   }, []);
 
   // ---- report ----
+  const [mode, setMode] = useState<Mode>("month");
   const [month, setMonth] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [locations, setLocations] = useState<Loc[]>([]);
+  const [locationId, setLocationId] = useState(""); // "" = all locations
+  const [locError, setLocError] = useState("");
+  const [locLoading, setLocLoading] = useState(false);
+  // Every location the operators have entered so far (reloaded each time the Report tab opens)
+  const loadLocations = useCallback(async () => {
+    setLocLoading(true); setLocError("");
+    try { setLocations(await api<Loc[]>("/api/manager/plant/gali/report?locations=1")); }
+    catch (e: any) { setLocError(e?.message || "Could not load the locations"); }
+    finally { setLocLoading(false); }
+  }, []);
   const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     const today = colomboToday();
     setDate(today); setMonth(today.slice(0, 7));
+    setTo(today); setFrom(minusDays(today, 6));
     loadParams(); loadDaily(today);
   }, [loadParams, loadDaily]);
+
+  useEffect(() => { if (tab === "report") loadLocations(); }, [tab, loadLocations]);
 
   const saveParam = async (e: React.FormEvent) => {
     e.preventDefault(); setNotice(null);
@@ -55,21 +77,28 @@ export default function ManagerGali() {
     try { await send(`/api/manager/plant/gali/parameters?id=${p.id}`, "DELETE"); loadParams(); } catch (err) { fail(err); }
   };
 
+  const rangeBad = mode === "range" && (!from || !to || from > to);
+  const canDownload = mode === "month" ? !!month : !rangeBad;
   const download = async () => {
     setDownloading(true); setNotice(null);
-    try { await downloadFile(`/api/manager/plant/gali/report?month=${month}`, `Gali-Report-${month}.pdf`); } catch (err) { fail(err); }
+    try {
+      const period = mode === "month" ? `month=${month}` : `from=${from}&to=${to}`;
+      const loc = locationId ? `&locationId=${encodeURIComponent(locationId)}` : "";
+      await downloadFile(`/api/manager/plant/gali/report?${period}${loc}`, `Vacuum-Check-Report.pdf`);
+    } catch (err) { fail(err); }
     finally { setDownloading(false); }
   };
+  const preset = (days: number) => { const t = colomboToday(); setMode("range"); setTo(t); setFrom(minusDays(t, days - 1)); };
 
   const approved = daily?.filter((c) => c.decision === "APPROVED").length ?? 0;
 
   return (
     <div className="w-full min-w-0 space-y-4 sm:space-y-6">
       <Link href="/dashboard/manager/plant-operator" className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 hover:underline"><ArrowLeft size={14} /> Plant Operator</Link>
-      <PageTitle icon={<Truck size={20} />} title="Gully Operator" sub="ES / PH ranges, daily data and the monthly report." tile="from-emerald-400 to-teal-500 shadow-emerald-500/30" />
+      <PageTitle icon={<Truck size={20} />} title="Gully Operator" sub="ES / PH ranges, daily data and the Vacuum Check Report." tile="from-emerald-400 to-teal-500 shadow-emerald-500/30" />
       <Tabs<Tab> value={tab} onChange={(t) => { setTab(t); setNotice(null); }} tabs={[
         { id: "parameters", label: "Parameters & Ranges" },
-        { id: "daily", label: "Daily Data" }, { id: "report", label: "Monthly Report" },
+        { id: "daily", label: "Daily Data" }, { id: "report", label: "Report" },
       ]} />
       <NoticeBox notice={notice} />
 
@@ -141,12 +170,60 @@ export default function ManagerGali() {
 
       {tab === "report" && (
         <section className={`${glass} rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4`}>
-          <p className="text-xs text-slate-600">Select a month and download all Gully checks of that month as a PDF.</p>
-          <div className="flex flex-col sm:flex-row gap-3 sm:items-end">
-            <div className="sm:w-60"><label className="block text-xs font-semibold text-slate-700 mb-1.5">Month</label>
-              <input type="month" className={inputClass} value={month} max={colomboToday().slice(0, 7)} onChange={(e) => setMonth(e.target.value)} /></div>
-            <button type="button" onClick={download} disabled={!month || downloading} className={btnPrimary}>{downloading ? <Spinner /> : <FileDown size={16} />} Download PDF</button>
+          <p className="text-xs text-slate-600">Download the Vacuum Check Report (same layout as the Plant Operator report). Choose a whole month or any date range, and all locations or one location.</p>
+
+          <div className="inline-flex rounded-xl bg-white/60 border border-white/70 p-1 text-xs font-semibold">
+            {([["month", "Month"], ["range", "Date range"]] as [Mode, string][]).map(([id, label]) => (
+              <button key={id} type="button" onClick={() => setMode(id)}
+                className={`px-4 py-1.5 rounded-lg cursor-pointer transition ${mode === id ? "bg-blue-600 text-white shadow" : "text-slate-600 hover:bg-white"}`}>{label}</button>
+            ))}
           </div>
+
+          <div className="flex flex-col sm:flex-row flex-wrap gap-3 sm:items-end">
+            {mode === "month" ? (
+              <div className="sm:w-52"><label className="block text-xs font-semibold text-slate-700 mb-1.5">Month</label>
+                <input type="month" className={inputClass} value={month} max={colomboToday().slice(0, 7)} onChange={(e) => setMonth(e.target.value)} /></div>
+            ) : (
+              <>
+                <div className="sm:w-44"><label className="block text-xs font-semibold text-slate-700 mb-1.5">From</label>
+                  <input type="date" className={inputClass} value={from} max={to || colomboToday()} onChange={(e) => setFrom(e.target.value)} /></div>
+                <div className="sm:w-44"><label className="block text-xs font-semibold text-slate-700 mb-1.5">To</label>
+                  <input type="date" className={inputClass} value={to} min={from || undefined} max={colomboToday()} onChange={(e) => setTo(e.target.value)} /></div>
+              </>
+            )}
+            <div className="sm:w-64"><label className="block text-xs font-semibold text-slate-700 mb-1.5">Location</label>
+              <GlassDropdown
+                value={locationId}
+                onChange={setLocationId}
+                icon={MapPin}
+                disabled={locLoading}
+                placeholder={locLoading ? "Loading locations..." : "All locations"}
+                options={[{ id: "", label: "All locations" }, ...locations.map((l) => ({ id: l.id, label: l.name, sub: `${l.code} - ${l.checks} check${l.checks === 1 ? "" : "s"}` }))]}
+              />
+            </div>
+            <button type="button" onClick={download} disabled={!canDownload || downloading} className={btnPrimary}>{downloading ? <Spinner /> : <FileDown size={16} />} Download PDF</button>
+          </div>
+
+          {locError ? (
+                <p className="text-[11px] text-red-600">{locError} <button type="button" onClick={loadLocations} className="underline font-semibold cursor-pointer">Retry</button></p>
+              ) : !locLoading && locations.length === 0 ? (
+                <p className="text-[11px] text-slate-500">No locations recorded yet. They appear here once operators enter a location in a Gully check.</p>
+              ) : null}
+          {mode === "range" && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-slate-500">Quick:</span>
+              {([["Today", 1], ["Last 7 days", 7], ["Last 30 days", 30], ["Last 90 days", 90]] as [string, number][]).map(([label, days]) => {
+                const today = colomboToday();
+                const active = to === today && from === minusDays(today, days - 1);
+                return (
+                  <button key={days} type="button" onClick={() => preset(days)} aria-pressed={active}
+                    className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold cursor-pointer inline-flex items-center transition ${active ? "bg-blue-600 border-blue-600 text-white shadow-md shadow-blue-500/30" : "bg-white/70 border-white/70 text-slate-700 hover:bg-white"}`}>{label}</button>
+                );
+              })}
+            </div>
+          )}
+          {rangeBad && from && to && <p className="text-xs text-red-600">The From date must be on or before the To date.</p>}
+          {mode === "range" && <p className="text-[11px] text-slate-500">A period can be up to 366 days.</p>}
         </section>
       )}
     </div>

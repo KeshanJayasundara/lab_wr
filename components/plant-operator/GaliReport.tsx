@@ -46,7 +46,7 @@ export default function GaliReport() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `Gali-Report-${month}.pdf`;
+      a.download = `Vacuum-Check-Report-${month}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -61,9 +61,9 @@ export default function GaliReport() {
   return (
     <section className={`${glass} rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4`}>
       <h2 className="text-base font-semibold text-slate-800 flex items-center gap-2">
-        <FileDown size={18} className="text-emerald-600" /> Gali Monthly Report (PDF)
+        <FileDown size={18} className="text-emerald-600" /> Vaccum Check Report (PDF)
       </h2>
-      <p className="text-xs text-slate-600">Select a month and download all Gali checks of that month as a PDF.</p>
+      <p className="text-xs text-slate-600">Select a month and download the Vacuum Check Report of that month. New check parameters are added to the report automatically.</p>
 
       <div className="flex flex-col sm:flex-row sm:items-end gap-3">
         <div className="sm:w-60">
