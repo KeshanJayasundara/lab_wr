@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { guard, unauthorized, ok, fail } from "../../_h";
+import { guard, unauthorized, ok, fail } from "../_h";
 
 // GET -> every Gully location (for the report's Location filter), with how many checks it has
 export async function GET(request: Request) {
