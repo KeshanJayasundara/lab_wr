@@ -279,6 +279,7 @@ export default function BillWizard({
             customerName: name.trim(),
             customerPhone: phone.trim(),
             customerEmail: email.trim(),
+            customerAddress: address.trim(),
             total: calc.total,
             billDate: date,
             // what the bill is made of, for the Report

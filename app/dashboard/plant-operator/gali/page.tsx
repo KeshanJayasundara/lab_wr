@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   Truck,
   PlusCircle,
@@ -11,6 +11,8 @@ import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
+  MapPin,
+  CalendarDays,
 } from "lucide-react";
 import { evaluateGaliParams, type GaliParam } from "@/lib/galiRanges";
 import GaliReport from "@/components/plant-operator/GaliReport";
@@ -39,10 +41,28 @@ type CheckRow = {
   decision: "APPROVED" | "REJECTED";
   checkedBy: string;
   createdAt: string;
+  entryCode: string | null;
   vehicle: { vehicleNumber: string };
+  location: { name: string; code: string } | null;
 };
 
 type Notice = { type: "success" | "error"; text: string } | null;
+
+// What the server says about the typed location: a known one (code + next entry code) or the code a new one would get
+type LocInfo = {
+  forText: string; // the text this answer belongs to
+  match: { name: string; code: string; nextEntryCode: string; visits: number } | null;
+  candidate: { code: string; nextEntryCode: string } | null;
+  suggestions: { name: string; code: string }[];
+};
+
+const cleanText = (v: string) => v.trim().replace(/\s+/g, " ");
+const subscribeNothing = () => () => {};
+
+// Today's date in Sri Lanka as YYYY-MM-DD
+const colomboToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Colombo" });
+const fmtLongDate = (ymd: string) =>
+  new Date(`${ymd}T12:00:00+05:30`).toLocaleDateString("en-GB", { weekday: "long", day: "2-digit", month: "long", year: "numeric", timeZone: "Asia/Colombo" });
 
 // Recent Gali Checks: 3 checks per page, and the Total / Approved / Rejected buttons filter the list
 const PAGE_SIZE = 3;
@@ -128,6 +148,18 @@ export default function GaliPage() {
   const [submitting, setSubmitting] = useState(false);
   const [checkNotice, setCheckNotice] = useState<Notice>(null);
 
+  // Location of the vehicle (typed after the vehicle is selected) + the code the server made for it
+  const [location, setLocation] = useState("");
+  const [locInfo, setLocInfo] = useState<LocInfo | null>(null);
+
+  // Recent Gully Checks show ONE day (today by default).
+  // `today` is "" on the server and the Sri Lanka date in the browser, so both draw the same first screen.
+  const today = useSyncExternalStore(subscribeNothing, colomboToday, () => "");
+  const [pickedDay, setPickedDay] = useState(""); // "" = today
+  const day = pickedDay || today;
+  const [loadedDay, setLoadedDay] = useState(""); // which day the list on screen belongs to
+  const checksLoading = !day || loadedDay !== day;
+
   // Recent Gali Checks: which filter button is on, and which page is open
   const [filter, setFilter] = useState<Filter>("ALL");
   const [page, setPage] = useState(1);
@@ -138,10 +170,10 @@ export default function GaliPage() {
     else throw new Error(json.error || `Vehicles failed (${res.status})`);
   }, []);
 
-  const loadChecks = useCallback(async () => {
-    const { res, json } = await getJson("/api/plant-operator/gali/checks");
-    if (res.ok && json.success) setChecks(json.data);
-    else throw new Error(json.error || `Checks failed (${res.status})`);
+  const loadChecks = useCallback(async (date: string) => {
+    const { res, json } = await getJson(`/api/plant-operator/gali/checks?date=${encodeURIComponent(date)}`);
+    if (res.ok && json.success) return json.data as CheckRow[];
+    throw new Error(json.error || `Checks failed (${res.status})`);
   }, []);
 
   const loadParams = useCallback(async () => {
@@ -153,7 +185,7 @@ export default function GaliPage() {
   useEffect(() => {
     (async () => {
       // Each one on its own, so one failing does not block the others
-      const results = await Promise.allSettled([loadVehicles(), loadChecks(), loadParams()]);
+      const results = await Promise.allSettled([loadVehicles(), loadParams()]);
       const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
       if (failed.length > 0) {
         const msg = failed.map((f) => (f.reason instanceof Error ? f.reason.message : String(f.reason))).join(" | ");
@@ -162,7 +194,45 @@ export default function GaliPage() {
       }
       setLoading(false);
     })();
-  }, [loadVehicles, loadChecks, loadParams]);
+  }, [loadVehicles, loadParams]);
+
+  // Load the checks of the selected day
+  useEffect(() => {
+    if (!day) return;
+    let cancelled = false;
+    loadChecks(day)
+      .then((rows) => {
+        if (!cancelled) setChecks(rows);
+      })
+      .catch((e) => {
+        if (!cancelled) setLoadError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadedDay(day);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [day, loadChecks]);
+
+  // While the operator types a location: ask the server for its code (known location, or the code a new one gets)
+  useEffect(() => {
+    if (!vehicleId) return;
+    const text = cleanText(location);
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const { res, json } = await getJson(`/api/plant-operator/gali/locations?q=${encodeURIComponent(text)}`);
+        if (!cancelled && res.ok && json.success) setLocInfo({ forText: text, ...json.data });
+      } catch {
+        /* the code simply is not previewed - saving still works */
+      }
+    }, text ? 250 : 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [location, vehicleId]);
 
   // The Manager may change a parameter / range while this page is open -> refresh when the operator comes back to the tab
   useEffect(() => {
@@ -210,7 +280,8 @@ export default function GaliPage() {
     return evaluateGaliParams(params, nums);
   }, [allFilled, params, values]);
 
-  const canReject = !!vehicleId && !!result && !submitting;
+  const hasLocation = cleanText(location) !== "";
+  const canReject = !!vehicleId && hasLocation && !!result && !submitting;
   // Approval is only possible when EVERY value is inside its range
   const canApprove = canReject && !!result?.approved;
 
@@ -233,18 +304,24 @@ export default function GaliPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
-        body: JSON.stringify({ vehicleId, values: payload, decision }),
+        body: JSON.stringify({ vehicleId, location: cleanText(location), values: payload, decision }),
       });
       const json = await res.json().catch(() => ({ error: `Server error (${res.status})` }));
       if (!res.ok || !json.success) throw new Error(json.error || "Failed to save the check");
       const plate = vehicles.find((v) => v.id === vehicleId)?.vehicleNumber ?? "Vehicle";
       setCheckNotice({
         type: "success",
-        text: decision === "APPROVED" ? `${plate} approved.` : `${plate} rejected.`,
+        text: `${plate} ${decision === "APPROVED" ? "approved" : "rejected"}. Entry code: ${json.data.entryCode}`,
       });
       setValues({});
+      setLocation("");
+      setLocInfo(null);
+      setVehicleId(""); // every check is a new visit - start the form again
       setPage(1);
-      await loadChecks();
+      setPickedDay(""); // show today - the day the check was just saved on
+      const latest = await loadChecks(colomboToday());
+      setChecks(latest);
+      setLoadedDay(colomboToday());
     } catch (err: any) {
       setCheckNotice({ type: "error", text: err.message });
       loadParams().catch(() => {}); // the Manager may have changed something - show the latest ranges
@@ -398,8 +475,12 @@ export default function GaliPage() {
             <ClipboardCheck size={18} className="text-blue-600 shrink-0" /> Daily Gully Check
           </h2>
 
+          {/* Step 1 - vehicle */}
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">Select vehicle</label>
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 mb-1.5">
+              <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[11px] flex items-center justify-center">1</span>
+              Select vehicle
+            </label>
             <GlassDropdown
               value={vehicleId}
               onChange={(id) => {
@@ -411,6 +492,84 @@ export default function GaliPage() {
             />
           </div>
 
+          {/* Step 2 - location (appears after a vehicle is selected). The 8-character code is made from the text. */}
+          {vehicleId && (
+            <div className="space-y-2.5">
+              <label htmlFor="gali-location" className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[11px] flex items-center justify-center">2</span>
+                Location the vehicle came from
+              </label>
+              <div className="relative">
+                <MapPin size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  id="gali-location"
+                  type="text"
+                  value={location}
+                  onChange={(e) => {
+                    setLocation(e.target.value);
+                    setCheckNotice(null);
+                  }}
+                  placeholder="e.g. Kurunegala Town"
+                  maxLength={80}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={`${inputClass} pl-9`}
+                />
+              </div>
+
+              {/* Places used before - tap to reuse (same place = same code) */}
+              {locInfo && locInfo.suggestions.filter((sg) => cleanText(sg.name).toLowerCase() !== cleanText(location).toLowerCase()).length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500">{cleanText(location) ? "Used before:" : "Recent:"}</span>
+                  {locInfo.suggestions
+                    .filter((sg) => cleanText(sg.name).toLowerCase() !== cleanText(location).toLowerCase())
+                    .map((sg) => (
+                      <button
+                        key={sg.code}
+                        type="button"
+                        onClick={() => setLocation(sg.name)}
+                        className="px-2.5 py-1 rounded-full text-xs font-semibold bg-white/70 border border-white/70 text-slate-700 hover:bg-white active:scale-95 transition cursor-pointer break-all text-left"
+                      >
+                        {sg.name}
+                      </button>
+                    ))}
+                </div>
+              )}
+
+              {/* The code card */}
+              {cleanText(location) !== "" &&
+                (locInfo && locInfo.forText === cleanText(location) && (locInfo.match || locInfo.candidate) ? (
+                  <div className="rounded-xl border border-blue-200/70 bg-blue-50/60 px-4 py-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Location code</p>
+                        <p className="font-mono text-xl font-bold tracking-[0.18em] text-slate-900">{locInfo.match?.code ?? locInfo.candidate?.code}</p>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                          locInfo.match ? "bg-white text-blue-700 border-blue-200" : "bg-blue-600 text-white border-blue-600"
+                        }`}
+                      >
+                        {locInfo.match ? "Known location" : "New location"}
+                      </span>
+                    </div>
+                    <p className="mt-2 text-xs text-slate-600">
+                      Entry code for this visit:{" "}
+                      <span className="font-mono font-bold text-slate-900">{locInfo.match?.nextEntryCode ?? locInfo.candidate?.nextEntryCode}</span>
+                      {locInfo.match && locInfo.match.visits > 0 && (
+                        <span className="text-slate-500">
+                          {" "}
+                          &middot; {locInfo.match.visits} earlier visit{locInfo.match.visits === 1 ? "" : "s"}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="h-[74px] rounded-xl bg-white/50 animate-pulse" aria-label="Creating the location code" />
+                ))}
+            </div>
+          )}
+
           {/* One input per parameter the Manager added (name + range come from the database) */}
           {loading ? (
             <div className="h-20 rounded-xl bg-white/50 animate-pulse" />
@@ -419,7 +578,12 @@ export default function GaliPage() {
               The Manager has not added any Gully parameters yet.
             </div>
           ) : (
-            <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-3">
+            <div className="space-y-2.5">
+              <p className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[11px] flex items-center justify-center">3</span>
+                Enter the readings
+              </p>
+              <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-3">
               {params.map((p) => (
                 <div key={p.id} className="min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -440,6 +604,7 @@ export default function GaliPage() {
                   />
                 </div>
               ))}
+              </div>
             </div>
           )}
 
@@ -466,6 +631,10 @@ export default function GaliPage() {
             ))}
 
           {renderNotice(checkNotice)}
+
+          {vehicleId && !hasLocation && (
+            <p className="text-xs text-slate-500">Enter the location to continue.</p>
+          )}
 
           {/* Approval / Reject buttons - side by side on every screen */}
           <div className="grid grid-cols-2 gap-3">
@@ -496,9 +665,42 @@ export default function GaliPage() {
         <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-slate-800">Recent Gully Checks</h2>
-            <p className="text-xs text-slate-600">Showing this month&apos;s checks only. Newest first.</p>
+            <p className="text-xs text-slate-600">
+              {day ? <>Showing the checks of <span className="font-semibold text-slate-800">{fmtLongDate(day)}</span>. Newest first.</> : "Loading..."}
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <CalendarDays size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  type="date"
+                  value={day}
+                  max={today || undefined}
+                  onChange={(e) => {
+                    if (!e.target.value) return;
+                    setPickedDay(e.target.value);
+                    setFilter("ALL");
+                    setPage(1);
+                  }}
+                  aria-label="Choose the day"
+                  className="h-10 rounded-xl border border-white/70 bg-white/70 pl-9 pr-3 text-sm text-slate-800 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-400/40"
+                />
+              </div>
+              {today && day !== today && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPickedDay("");
+                    setFilter("ALL");
+                    setPage(1);
+                  }}
+                  className="h-10 px-4 rounded-xl text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 active:scale-95 transition cursor-pointer"
+                >
+                  Today
+                </button>
+              )}
+            </div>
           </div>
-          {!loading && checks.length > 0 && (
+          {!checksLoading && checks.length > 0 && (
             <div className="flex flex-wrap gap-2" role="group" aria-label="Filter the checks">
               {filterChips.map((ch) => (
                 <button
@@ -520,12 +722,12 @@ export default function GaliPage() {
           )}
         </div>
 
-        {loading ? (
+        {checksLoading || !day ? (
           <div className="h-16 rounded bg-white/50 animate-pulse" />
         ) : checks.length === 0 ? (
-          <p className="text-sm text-slate-500">No checks recorded this month.</p>
+          <p className="text-sm text-slate-500">{day === today ? "No checks recorded today yet." : "No checks were recorded on this day."}</p>
         ) : filtered.length === 0 ? (
-          <p className="text-sm text-slate-500">No {filter === "APPROVED" ? "approved" : "rejected"} checks this month.</p>
+          <p className="text-sm text-slate-500">No {filter === "APPROVED" ? "approved" : "rejected"} checks on this day.</p>
         ) : (
           <>
             {/* Phones: one card per check (no sideways scrolling) */}
@@ -548,6 +750,18 @@ export default function GaliPage() {
                       </div>
                       <DecisionBadge decision={c.decision} />
                     </div>
+
+                    {(c.location || c.entryCode) && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                        {c.location && (
+                          <span className="inline-flex items-center gap-1 min-w-0">
+                            <MapPin size={12} className="shrink-0 text-slate-400" />
+                            <span className="font-semibold text-slate-800 break-words">{c.location.name}</span>
+                          </span>
+                        )}
+                        {c.entryCode && <span className="font-mono font-semibold text-slate-800">{c.entryCode}</span>}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-2 gap-2">
                       {columns
@@ -576,13 +790,15 @@ export default function GaliPage() {
             {/* Tablet / desktop: table - one column per parameter */}
             <div className="hidden md:block rounded-2xl border border-white/60 overflow-hidden">
               <div className="overflow-x-auto">
-                <table className="w-full text-sm" style={{ minWidth: 520 + columns.length * 90 }}>
+                <table className="w-full text-sm" style={{ minWidth: 760 + columns.length * 90 }}>
                   <thead>
                     <tr className="text-[11px] uppercase tracking-wide text-slate-600">
                       <th className="sticky top-0 z-10 bg-white/80 backdrop-blur py-2.5 pl-4 pr-2 text-left font-semibold w-10">#</th>
                       <th className="sticky top-0 z-10 bg-white/80 backdrop-blur py-2.5 px-3 text-left font-semibold">Date</th>
                       <th className="sticky top-0 z-10 bg-white/80 backdrop-blur py-2.5 px-3 text-left font-semibold">Time</th>
                       <th className="sticky top-0 z-10 bg-white/80 backdrop-blur py-2.5 px-3 text-left font-semibold">Vehicle</th>
+                      <th className="sticky top-0 z-10 bg-white/80 backdrop-blur py-2.5 px-3 text-left font-semibold">Location</th>
+                      <th className="sticky top-0 z-10 bg-white/80 backdrop-blur py-2.5 px-3 text-left font-semibold">Entry code</th>
                       {columns.map((col) => (
                         <th key={col.key} className="sticky top-0 z-10 bg-white/80 backdrop-blur py-2.5 px-3 text-center font-semibold">
                           {col.name}
@@ -602,6 +818,8 @@ export default function GaliPage() {
                           <td className="py-2.5 px-3 whitespace-nowrap">{fmtDate(c.createdAt)}</td>
                           <td className="py-2.5 px-3 whitespace-nowrap">{fmtTime(c.createdAt)}</td>
                           <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap">{c.vehicle.vehicleNumber}</td>
+                          <td className="py-2.5 px-3 min-w-[8rem]">{c.location?.name ?? <span className="text-slate-400">-</span>}</td>
+                          <td className="py-2.5 px-3 font-mono text-xs font-semibold text-slate-800 whitespace-nowrap">{c.entryCode ?? <span className="text-slate-400">-</span>}</td>
                           {columns.map((col) => (
                             <td key={col.key} className="py-2.5 px-3 text-center">
                               <ValueCell reading={byKey.get(col.key)} />

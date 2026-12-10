@@ -36,6 +36,31 @@ export function colomboMonthRange({ year, month }: MonthKey): { start: Date; end
   };
 }
 
+// "2026-11-20" -> { y: 2026, m: 11, d: 20 } (null when it is not a real calendar day)
+export type DayKey = { year: number; month: number; day: number };
+export function parseDayParam(value: string | null): DayKey | null {
+  if (!value) return null;
+  const m = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCMonth() !== month - 1) return null; // e.g. 2026-02-31
+  return { year, month, day };
+}
+
+// From the start of the first day to the end of the last day (both included), in Sri Lanka time
+export function colomboDayRange(from: DayKey, to: DayKey): { start: Date; end: Date } {
+  return {
+    start: new Date(Date.UTC(from.year, from.month - 1, from.day) - COLOMBO_OFFSET_MS),
+    end: new Date(Date.UTC(to.year, to.month - 1, to.day + 1) - COLOMBO_OFFSET_MS),
+  };
+}
+
+export const dayText = (d: DayKey) => `${d.year}-${pad(d.month)}-${pad(d.day)}`;
+
 export function monthLabel({ year, month }: MonthKey) {
   return `${MONTH_NAMES[month - 1]} ${year}`;
 }

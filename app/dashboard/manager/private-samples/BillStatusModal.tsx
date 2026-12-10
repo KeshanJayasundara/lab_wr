@@ -5,7 +5,7 @@
  *
  * Every bill that is created gets a status:
  *   Processing  the bill was issued
- *   Pending     the manager pressed "Start" (the tests of the bill have started)
+ *   Pending     the manager typed the receipt number and pressed "Start" (the tests of the bill have started)
  *   Complete    the manager marked the tests as finished
  *
  * The manager types the bill number (e.g. 2027/NW/WR/001, or just 001), sees the bill and its status,
@@ -15,7 +15,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { X, Search, Loader2, ClipboardList, Check, Play, CheckCircle2, Undo2, AlertCircle, Phone, CalendarDays, Receipt, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { QUOTATION_STATUSES, STATUS_LABEL, type QuotationRecord, type QuotationStatus } from "@/lib/quotationStatus";
+import { QUOTATION_STATUSES, STATUS_LABEL, RECEIPT_NO_MAX, RECEIPT_NO_PATTERN, type QuotationRecord, type QuotationStatus } from "@/lib/quotationStatus";
 
 type Filter = "ALL" | QuotationStatus;
 type Counts = Record<QuotationStatus, number>;
@@ -39,6 +39,10 @@ const money = (n: number) => `Rs. ${n.toLocaleString("en-LK", { minimumFractionD
 const field =
   "w-full h-11 px-4 rounded-2xl border border-slate-200 bg-white text-sm font-medium text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/60";
 
+// Receipt number box: its own full style (does not depend on the shared `field` class), always white with dark text.
+const receiptField =
+  "block w-full h-12 px-4 rounded-2xl border-2 bg-white text-base font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:ring-4 disabled:opacity-60";
+
 export default function BillStatusModal({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState(""); // what the manager typed
   const [appliedQ, setAppliedQ] = useState(""); // what the list is filtered with (set when Find is pressed)
@@ -48,6 +52,7 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
   const [selected, setSelected] = useState<QuotationRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [receiptNo, setReceiptNo] = useState(""); // receipt number typed before "Start"
   const [notice, setNotice] = useState<{ type: "ok" | "error" | "info"; text: string } | null>(null);
   const detailRef = useRef<HTMLDivElement>(null);
 
@@ -88,6 +93,7 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
 
   const open = (q: QuotationRecord) => {
     setSelected(q);
+    setReceiptNo("");
     setNotice(null);
     // on a phone the details are under the list: bring them into view
     if (typeof window !== "undefined" && window.innerWidth < 1024) setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
@@ -120,25 +126,33 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
     setNotice(null);
   };
 
+  const receiptClean = receiptNo.trim().replace(/\s+/g, " ");
+  const receiptOk = receiptClean.length > 0 && receiptClean.length <= RECEIPT_NO_MAX && RECEIPT_NO_PATTERN.test(receiptClean);
+
   const act = async (action: "start" | "complete" | "undo") => {
     if (!selected) return;
+    if (action === "start" && !receiptOk) {
+      setNotice({ type: "error", text: "Enter a valid receipt number (letters, numbers and - / . _) to start this bill." });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
       const res = await fetch("/api/manager/private-quotations", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: selected.id, action }),
+        body: JSON.stringify(action === "start" ? { id: selected.id, action, receiptNo: receiptClean } : { id: selected.id, action }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success || !json.data) throw new Error(json?.error || "Could not update the status");
       const updated = json.data as QuotationRecord;
       setSelected(updated);
+      setReceiptNo("");
       setNotice({
         type: "ok",
         text:
           action === "start"
-            ? `Bill ${updated.refNo} is now Pending (tests started).`
+            ? `Bill ${updated.refNo} is now Pending (tests started). Receipt no: ${updated.receiptNo ?? ""}`
             : action === "complete"
             ? `Bill ${updated.refNo} is now Complete.`
             : `Bill ${updated.refNo} went back to ${STATUS_LABEL[updated.status]}.`,
@@ -162,7 +176,7 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
   const steps = selected
     ? [
         { key: "PROCESSING" as const, title: "Processing", sub: "Bill issued", at: selected.createdAt, by: selected.createdBy },
-        { key: "PENDING" as const, title: "Pending", sub: "Tests started", at: selected.startedAt, by: selected.startedBy },
+        { key: "PENDING" as const, title: "Pending", sub: selected.receiptNo ? `Receipt ${selected.receiptNo}` : "Tests started", at: selected.startedAt, by: selected.startedBy },
         { key: "COMPLETE" as const, title: "Complete", sub: "Tests finished", at: selected.completedAt, by: selected.completedBy },
       ]
     : [];
@@ -328,6 +342,13 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
                         <Receipt size={15} className="text-slate-400 shrink-0" />
                         {money(selected.total)}
                       </p>
+                      {selected.receiptNo && (
+                        <p className="flex items-center gap-2 text-slate-700 sm:col-span-2">
+                          <ClipboardList size={15} className="text-slate-400 shrink-0" />
+                          <span className="text-slate-500">Receipt no:</span>
+                          <span className="font-bold tabular-nums break-all">{selected.receiptNo}</span>
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -367,18 +388,51 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
                     {/* the action for the current status */}
                     <div className="mt-5 rounded-2xl bg-slate-50 border border-slate-200 p-4">
                       {selected.status === "PROCESSING" && (
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <p className="text-xs text-slate-600 leading-relaxed">
-                            Press <b>Start</b> when the tests of this bill begin. The status changes to <b>Pending</b>.
-                          </p>
-                          <Button
-                            onClick={() => act("start")}
-                            disabled={busy}
-                            className="bg-blue-600 hover:bg-blue-700 text-white rounded-full h-11 px-6 font-semibold cursor-pointer flex items-center justify-center gap-2 shrink-0 disabled:opacity-60"
-                          >
-                            {busy ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />} Start
-                          </Button>
-                        </div>
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (!busy) act("start");
+                          }}
+                          className="space-y-3"
+                        >
+                          <div className="w-full">
+                            <label htmlFor="receipt-no" className="block mb-1.5 text-sm font-bold text-slate-800">
+                              Receipt number <span className="text-red-500">*</span>
+                            </label>
+                            <input
+                              id="receipt-no"
+                              type="text"
+                              value={receiptNo}
+                              onChange={(e) => setReceiptNo(e.target.value)}
+                              maxLength={RECEIPT_NO_MAX}
+                              placeholder="Enter the receipt number / code"
+                              className={`${receiptField} ${
+                                receiptNo.trim() && !receiptOk
+                                  ? "border-red-400 focus:border-red-500 focus:ring-red-100"
+                                  : "border-blue-300 focus:border-blue-500 focus:ring-blue-100"
+                              }`}
+                              autoComplete="off"
+                              disabled={busy}
+                            />
+                            {receiptNo.trim() && !receiptOk && (
+                              <p className="mt-1.5 text-[11px] font-semibold text-red-600">Use only letters, numbers and - / . _</p>
+                            )}
+                          </div>
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <p className="text-xs text-slate-600 leading-relaxed">
+                              Enter the receipt number, then press <b>Start</b> when the tests of this bill begin. The status changes to <b>Pending</b>.
+                              A bill cannot be started without a receipt number.
+                            </p>
+                            <Button
+                              type="submit"
+                              disabled={busy || !receiptOk}
+                              title={receiptOk ? "Start the tests" : "Enter the receipt number first"}
+                              className="bg-blue-600 hover:bg-blue-700 text-white rounded-full h-11 px-6 font-semibold cursor-pointer flex items-center justify-center gap-2 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              {busy ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />} Start
+                            </Button>
+                          </div>
+                        </form>
                       )}
 
                       {selected.status === "PENDING" && (
