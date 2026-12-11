@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { jwtVerify } from "jose";
+import { cleanLimits } from "@/lib/privateStandards";
 
 const JWT_SECRET = new TextEncoder().encode(
   process.env.JWT_SECRET || "nwsdb_lims_super_secret_key_2026"
@@ -32,6 +33,8 @@ function parsePrice(value: unknown): number | null {
 }
 
 const paramSelect = { select: { id: true, name: true, unit: true } };
+const limitSelect = { select: { standardId: true, value: true } };
+const priceInclude = { parameter: paramSelect, limits: limitSelect };
 
 // GET: categories (with sub-categories) and every private-sample price
 export async function GET(request: Request) {
@@ -39,23 +42,27 @@ export async function GET(request: Request) {
   if (!manager) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
 
   try {
-    const [categories, prices] = await Promise.all([
+    const [categories, prices, standards] = await Promise.all([
       prisma.privateCategory.findMany({
         orderBy: { createdAt: "asc" },
         include: { subCategories: { orderBy: { createdAt: "asc" } } },
       }),
       prisma.privateParameterPrice.findMany({
-        include: { parameter: paramSelect },
+        include: priceInclude,
         orderBy: { createdAt: "asc" },
       }),
+      prisma.privateStandard.findMany({
+        select: { id: true, name: true },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+      }),
     ]);
-    return NextResponse.json({ success: true, data: { categories, prices } }, { status: 200 });
+    return NextResponse.json({ success: true, data: { categories, prices, standards } }, { status: 200 });
   } catch (error) {
     return NextResponse.json({ success: false, error: "Failed to fetch prices" }, { status: 500 });
   }
 }
 
-// POST: bulk add prices – { categoryId, subCategoryId?, items: [{ name, unit?, price }] }
+// POST: bulk add prices – { categoryId, subCategoryId?, items: [{ name, unit?, price, limits?: { [standardId]: "text" } }] }
 // Parameters are matched by name (case-insensitive) and created automatically if they don't exist yet.
 export async function POST(request: Request) {
   const manager = await verifyManager(request);
@@ -71,7 +78,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: "Add at least one parameter" }, { status: 400 });
     }
 
-    const rows: { name: string; unit: string | null; price: number }[] = [];
+    const rows: { name: string; unit: string | null; price: number; limits: Record<string, string> }[] = [];
     const seen = new Set<string>();
     for (const it of items) {
       const name = typeof it?.name === "string" ? it.name.trim() : "";
@@ -84,7 +91,16 @@ export async function POST(request: Request) {
       }
       seen.add(name.toLowerCase());
       const unit = typeof it?.unit === "string" && it.unit.trim() ? it.unit.trim() : null;
-      rows.push({ name, unit, price: amount });
+      rows.push({ name, unit, price: amount, limits: cleanLimits(it?.limits) });
+    }
+
+    // every standard that was filled in must exist
+    const standardIds = [...new Set(rows.flatMap((r) => Object.keys(r.limits)))];
+    if (standardIds.length > 0) {
+      const found = await prisma.privateStandard.count({ where: { id: { in: standardIds } } });
+      if (found !== standardIds.length) {
+        return NextResponse.json({ success: false, error: "A standard column no longer exists. Please reload the page." }, { status: 400 });
+      }
     }
 
     if (subCategoryId) {
@@ -102,7 +118,7 @@ export async function POST(request: Request) {
         } else if (!param.unit && r.unit) {
           param = await prisma.testParameter.update({ where: { id: param.id }, data: { unit: r.unit } });
         }
-        return { parameterId: param.id, price: r.price };
+        return { parameterId: param.id, price: r.price, limits: r.limits };
       })
     );
 
@@ -128,8 +144,14 @@ export async function POST(request: Request) {
     const created = await prisma.$transaction(
       resolved.map((r) =>
         prisma.privateParameterPrice.create({
-          data: { categoryId, subCategoryId: subCategoryId || null, parameterId: r.parameterId, price: r.price },
-          include: { parameter: paramSelect },
+          data: {
+            categoryId,
+            subCategoryId: subCategoryId || null,
+            parameterId: r.parameterId,
+            price: r.price,
+            limits: { create: Object.entries(r.limits).map(([standardId, value]) => ({ standardId, value })) },
+          },
+          include: priceInclude,
         })
       )
     );
@@ -145,25 +167,64 @@ export async function POST(request: Request) {
   }
 }
 
-// PUT: edit an existing price
+// PUT: edit an existing row – { id, price?, limits?: { [standardId]: "text" } }
+// A limit sent as an empty string is removed. Standards that are not mentioned stay as they are.
 export async function PUT(request: Request) {
   const manager = await verifyManager(request);
   if (!manager) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
 
   try {
-    const { id, price } = await request.json();
-    const amount = parsePrice(price);
-
+    const body = await request.json();
+    const { id } = body;
     if (!id) return NextResponse.json({ success: false, error: "Price ID required" }, { status: 400 });
-    if (amount === null) {
-      return NextResponse.json({ success: false, error: "Enter a valid price (0 or more)" }, { status: 400 });
+
+    const hasPrice = body.price !== undefined;
+    const hasLimits = body.limits !== undefined && body.limits !== null && typeof body.limits === "object";
+    if (!hasPrice && !hasLimits) {
+      return NextResponse.json({ success: false, error: "Nothing to update" }, { status: 400 });
     }
 
-    const updated = await prisma.privateParameterPrice.update({
-      where: { id },
-      data: { price: amount },
-      include: { parameter: paramSelect },
-    });
+    const data: { price?: number } = {};
+    if (hasPrice) {
+      const amount = parsePrice(body.price);
+      if (amount === null) {
+        return NextResponse.json({ success: false, error: "Enter a valid price (0 or more)" }, { status: 400 });
+      }
+      data.price = amount;
+    }
+
+    const existing = await prisma.privateParameterPrice.findUnique({ where: { id }, select: { id: true } });
+    if (!existing) return NextResponse.json({ success: false, error: "Price not found" }, { status: 404 });
+
+    const ops: any[] = [prisma.privateParameterPrice.update({ where: { id }, data })];
+
+    if (hasLimits) {
+      const clean = cleanLimits(body.limits);
+      // ids sent with an empty value = clear that limit
+      const cleared = Object.keys(body.limits).filter((k) => !(k in clean));
+      const touched = [...Object.keys(clean), ...cleared];
+      if (touched.length > 0) {
+        const found = await prisma.privateStandard.count({ where: { id: { in: touched } } });
+        if (found !== touched.length) {
+          return NextResponse.json({ success: false, error: "A standard column no longer exists. Please reload the page." }, { status: 400 });
+        }
+      }
+      for (const [standardId, value] of Object.entries(clean)) {
+        ops.push(
+          prisma.privateParameterLimit.upsert({
+            where: { priceId_standardId: { priceId: id, standardId } },
+            create: { priceId: id, standardId, value },
+            update: { value },
+          })
+        );
+      }
+      if (cleared.length > 0) {
+        ops.push(prisma.privateParameterLimit.deleteMany({ where: { priceId: id, standardId: { in: cleared } } }));
+      }
+    }
+
+    await prisma.$transaction(ops);
+    const updated = await prisma.privateParameterPrice.findUnique({ where: { id }, include: priceInclude });
     return NextResponse.json({ success: true, data: updated }, { status: 200 });
   } catch (error: any) {
     if (error?.code === "P2025") {
