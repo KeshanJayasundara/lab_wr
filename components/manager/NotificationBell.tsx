@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { Bell, X, Pencil, ArrowRight, CheckCheck, User, Clock, FlaskConical, AlertTriangle, CalendarClock } from "lucide-react";
+import { Bell, X, Pencil, ArrowRight, CheckCheck, User, Clock, FlaskConical, AlertTriangle, CalendarClock, Gauge } from "lucide-react";
 import { formatChem, formatUnit } from "@/lib/chemFormat";
 import { daysUntil, expiryText, formatDateOnly } from "@/lib/inventory";
 
@@ -22,7 +22,16 @@ type NotificationData = {
   editedAt?: string;
   // chemical expiry (manager + technician)
   kind?: string;
-  state?: "soon" | "expired";
+  state?: "soon" | "expired" | "overdue";
+  // calibration (manager)
+  equipmentName?: string;
+  identificationNo?: string;
+  modelNo?: string;
+  dueDate?: string;
+  lastCalibratedAt?: string | null;
+  frequency?: string;
+  calibrationType?: string;
+  calibrationLab?: string;
   itemName?: string;
   serialCode?: string;
   expiryDate?: string;
@@ -64,14 +73,16 @@ function timeAgo(iso: string) {
 }
 
 const isExpiry = (n: Notification) => n.type === "EXPIRY_SOON" || n.type === "EXPIRY_EXPIRED";
+const isCalibration = (n: Notification) => n.type === "CALIBRATION_SOON" || n.type === "CALIBRATION_OVERDUE";
 
 // Small round icon used in the list and the pop-up header
 function TypeIcon({ n, size }: { n: Notification; size: number }) {
+  if (isCalibration(n)) return <Gauge size={size} />;
   if (n.type === "EXPIRY_EXPIRED") return <AlertTriangle size={size} />;
   if (n.type === "EXPIRY_SOON") return <CalendarClock size={size} />;
   return <Pencil size={size} />;
 }
-const typeColor = (n: Notification) => (n.type === "EXPIRY_EXPIRED" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700");
+const typeColor = (n: Notification) => (n.type === "EXPIRY_EXPIRED" || n.type === "CALIBRATION_OVERDUE" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700");
 
 // audience decides which API the bell reads: /api/manager/notifications or /api/technician/notifications
 export default function NotificationBell({ audience = "manager" }: { audience?: "manager" | "technician" }) {
@@ -148,6 +159,8 @@ export default function NotificationBell({ audience = "manager" }: { audience?: 
   const statusChanged = d && d.oldStatus !== d.newStatus;
   const expiryDays = d?.expiryDate ? daysUntil(d.expiryDate) : null;
   const expiredNow = expiryDays !== null && expiryDays < 0;
+  const calDays = d?.dueDate ? daysUntil(d.dueDate) : null;
+  const calOverdue = calDays !== null && calDays < 0;
 
   return (
     <>
@@ -250,7 +263,53 @@ export default function NotificationBell({ audience = "manager" }: { audience?: 
               </div>
 
               <div className="p-5 space-y-4 overflow-y-auto">
-                {d && isExpiry(selected) ? (
+                {d && isCalibration(selected) ? (
+                  <>
+                    {/* Equipment calibration */}
+                    <p className="text-xs text-slate-600 leading-relaxed">{selected.message}</p>
+
+                    <div className={`rounded-2xl border p-4 ${calOverdue ? "border-red-300/60 bg-red-50/80" : "border-amber-300/60 bg-amber-50/80"}`}>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                        <Gauge size={13} /> Equipment
+                      </p>
+                      <p className="mt-1 text-lg font-bold text-slate-900">{d.equipmentName}</p>
+                      <p className={`mt-1 text-sm font-bold ${calOverdue ? "text-red-700" : "text-amber-800"}`}>
+                        {calDays === null ? "" : calDays < 0 ? `Overdue by ${Math.abs(calDays)} ${Math.abs(calDays) === 1 ? "day" : "days"}` : calDays === 0 ? "Calibration due today" : `Calibration due in ${calDays} ${calDays === 1 ? "day" : "days"}`}
+                      </p>
+                    </div>
+
+                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3 text-xs">
+                      <div>
+                        <dt className="text-[10px] font-bold uppercase text-slate-500">Identification No</dt>
+                        <dd className="font-semibold text-slate-800">{d.identificationNo}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] font-bold uppercase text-slate-500">Due date</dt>
+                        <dd className="font-semibold text-slate-800">{d.dueDate ? formatDateOnly(d.dueDate) : "-"}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] font-bold uppercase text-slate-500">Last calibrated</dt>
+                        <dd className="font-semibold text-slate-800">{d.lastCalibratedAt ? formatDateOnly(d.lastCalibratedAt) : "-"}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] font-bold uppercase text-slate-500">Frequency</dt>
+                        <dd className="font-semibold text-slate-800">{d.frequency}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] font-bold uppercase text-slate-500">Internal / External</dt>
+                        <dd className="font-semibold text-slate-800">{d.calibrationType === "INTERNAL" ? "Internal" : "External"}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] font-bold uppercase text-slate-500">Calibration laboratory</dt>
+                        <dd className="font-semibold text-slate-800">{d.calibrationLab || "-"}</dd>
+                      </div>
+                    </dl>
+
+                    <p className="text-[11px] font-semibold text-slate-600 bg-slate-100/80 rounded-2xl px-3.5 py-2.5 leading-relaxed">
+                      After the calibration is done, open Calibration Schedule and record it. The next due date and reminder are then set automatically.
+                    </p>
+                  </>
+                ) : d && isExpiry(selected) ? (
                   <>
                     {/* Chemical expiry */}
                     <p className="text-xs text-slate-600 leading-relaxed">{selected.message}</p>
@@ -371,11 +430,11 @@ export default function NotificationBell({ audience = "manager" }: { audience?: 
                 </button>
                 {audience === "manager" && (
                   <Link
-                    href={isExpiry(selected) ? "/dashboard/manager/inventory" : "/dashboard/manager/verify"}
+                    href={isCalibration(selected) ? "/dashboard/manager/calibration" : isExpiry(selected) ? "/dashboard/manager/inventory" : "/dashboard/manager/verify"}
                     onClick={() => setSelected(null)}
                     className="px-5 py-2.5 rounded-full text-xs font-semibold text-white text-center bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 shadow-lg shadow-blue-500/30 transition-all"
                   >
-                    {isExpiry(selected) ? "Open Inventory" : "Go to Verification Queue"}
+                    {isCalibration(selected) ? "Open Calibration Schedule" : isExpiry(selected) ? "Open Inventory" : "Go to Verification Queue"}
                   </Link>
                 )}
               </div>

@@ -214,8 +214,63 @@ model PrivateQuotation {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
+  receiptUpload PrivateReceiptUpload? // receipt number + photo sent by the customer on the Track page
+  testReport    PrivateTestReport?    // the customer's Test Report (made after the bill is Complete)
+
   @@unique([year, seq])
   @@index([status, createdAt])
+}
+
+// The customer's Test Report of a private-sample bill (Bill Status > Complete > "Generate Report").
+// One report per bill: the report number (e.g. 2026/NW/KWR/P/001) is taken the FIRST time the PDF is generated and kept
+// when the report is generated again. results = what the manager typed for every parameter.
+model PrivateTestReport {
+  id          String           @id @default(uuid())
+  quotationId String           @unique
+  quotation   PrivateQuotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  reportNo    String           @unique
+  year        Int
+  seq         Int              // running number inside the year (1, 2, 3 ...)
+  results     Json             // [{ name, result, method }]
+  subtitle    String?          // e.g. "Analysis of Wastewater"
+  source      String?          // Source of sample
+  collectedOn String?          // Date & Time of Collection
+  collectedBy String?          // Sample collected by
+  note        String?          // line printed under the tolerance limits
+  showMethod  Boolean          @default(true)
+  standardIds Json?            // the tolerance-limit columns that were printed: [standardId, ...]
+  issuedAt    DateTime         // the day the PDF was generated (cover page date)
+  generatedBy String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@unique([year, seq])
+}
+
+// Running number of the Test Reports of each year (starts again at 001 every new year)
+model TestReportCounter {
+  year   Int @id
+  lastNo Int @default(0)
+}
+
+// What the customer sends on the public Track page after paying: the receipt number and a photo of the receipt.
+// The photo is kept in its own table so that bill lists never load it. The manager checks it (Bill Status) before starting the bill.
+model PrivateReceiptUpload {
+  id          String           @id @default(uuid())
+  quotationId String           @unique
+  quotation   PrivateQuotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  receiptNo   String           // typed by the customer
+  imageMime   String           // image/jpeg | image/png | image/webp
+  imageSize   Int              // bytes
+  imageData   Bytes            // the photo of the receipt
+  // set when the manager sends the receipt back (Bill Status); cleared when the customer sends a new one
+  rejectReason  String?          // UNCLEAR_IMAGE | NOT_MATCH | OTHER
+  rejectMessage String?          // the sentence the customer sees on the Track page and in the e-mail
+  rejectedAt    DateTime?
+  rejectedBy    String?
+  notifiedAt    DateTime?        // when the e-mail about it was sent (null = not e-mailed)
+  submittedAt DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
 }
 
 model FacilityProfile {
@@ -316,6 +371,9 @@ model PrivateParameterPrice {
 
   price         Float               // Price per test in Rs. (without VAT)
 
+  // Standard limits typed next to the price (e.g. Inland Surface Waters, Agriculture purposes)
+  limits        PrivateParameterLimit[]
+
   createdAt     DateTime            @default(now())
   updatedAt     DateTime            @updatedAt
 
@@ -325,6 +383,35 @@ model PrivateParameterPrice {
   // Billing counts a parameter once per category -> see lib/privateBilling.ts
   @@unique([categoryId, subCategoryId, parameterId])
   @@index([categoryId, parameterId])
+}
+
+// Extra "standard" columns shown beside every parameter in Test Pricing,
+// e.g. "Inland Surface Waters", "Agriculture purposes". The Manager can add more
+// and rename them at any time (rows point to the standard by id, so a rename
+// updates everywhere). They will be printed in the customer's personal report.
+model PrivateStandard {
+  id        String                  @id @default(uuid())
+  name      String                  @unique
+  sortOrder Int                     @default(0)
+  limits    PrivateParameterLimit[]
+  createdAt DateTime                @default(now())
+  updatedAt DateTime                @updatedAt
+}
+
+// The limit / permissible value of one parameter row for one standard.
+// Stored as text so "6.0 - 8.5", "Max 10", "Not detectable" all work.
+model PrivateParameterLimit {
+  id         String                @id @default(uuid())
+  priceId    String
+  price      PrivateParameterPrice @relation(fields: [priceId], references: [id], onDelete: Cascade)
+  standardId String
+  standard   PrivateStandard       @relation(fields: [standardId], references: [id], onDelete: Cascade)
+  value      String
+  createdAt  DateTime              @default(now())
+  updatedAt  DateTime              @updatedAt
+
+  @@unique([priceId, standardId])
+  @@index([standardId])
 }
 // ---------------------------------------------------------------
 // Plant Operator module (managed by the Manager)
@@ -589,4 +676,50 @@ model MicrobeCount {
 
   @@unique([sampleId, organismId])
   @@index([organismId])
+}
+
+
+// ---------------------------------------------------------------
+// Manager > Calibration Schedule
+// One row per lab instrument (pH meter, balance, oven ...) with how often it
+// must be calibrated. nextDueAt drives the bell reminder (2 days before).
+// Every calibration that is done is logged in CalibrationRecord (history).
+// ---------------------------------------------------------------
+model CalibrationEquipment {
+  id               String              @id @default(uuid())
+  slNo             Int                 @default(0)          // "No" column on the schedule (display order)
+  name             String
+  identificationNo String              @unique              // e.g. INV/8-II
+  modelNo          String?
+  serialNo         String?
+  intervalValue    Int                 @default(1)          // every N ...
+  intervalUnit     String              @default("YEAR")     // DAY | WEEK | MONTH | YEAR
+  workingRange     String?
+  calibrationType  String              @default("EXTERNAL") // INTERNAL | EXTERNAL
+  calibrationLab   String?
+  reference        String?              // document reference, e.g. NWSDB/WR/ADM/F1/013
+  lastCalibratedAt DateTime?           @db.Date
+  nextDueAt        DateTime?           @db.Date             // null = no date set yet, so no reminder
+  remarks          String?
+  isActive         Boolean             @default(true)       // inactive = no reminders
+  records          CalibrationRecord[]
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  @@index([nextDueAt])
+}
+
+model CalibrationRecord {
+  id            String               @id @default(uuid())
+  equipmentId   String
+  equipment     CalibrationEquipment @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+  calibratedAt  DateTime             @db.Date
+  nextDueAt     DateTime?            @db.Date
+  performedBy   String
+  certificateNo String?
+  remarks       String?
+  createdBy     String
+  createdAt     DateTime             @default(now())
+
+  @@index([equipmentId, calibratedAt])
 }

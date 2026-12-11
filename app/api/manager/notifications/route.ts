@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyManagerUser } from "@/lib/managerAuth";
 import { syncExpiryNotifications } from "@/lib/expiryAlerts";
+import { syncCalibrationNotifications } from "@/lib/calibrationAlerts";
 
 const unauthorized = () => NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
 
@@ -12,6 +13,7 @@ export async function GET(request: Request) {
 
   try {
     await syncExpiryNotifications(); // chemical expiry alerts are created here (no background job needed)
+    await syncCalibrationNotifications(); // calibration due / overdue alerts (2 days before) are created here too
 
     const [items, unreadCount] = await Promise.all([
       prisma.managerNotification.findMany({ where: { audience: "MANAGER" }, orderBy: { createdAt: "desc" }, take: 50 }),

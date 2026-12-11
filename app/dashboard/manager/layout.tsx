@@ -21,6 +21,8 @@ import {
   HardHat,
   Package,
   Microscope,
+  Gauge,
+  UserCog,
   X, 
   Menu 
 } from "lucide-react";
@@ -104,6 +106,7 @@ export default function ManagerLayout({
   const navItems = [
     { name: "Dashboard", href: "/dashboard/manager", icon: LayoutDashboard },
     { name: "Test Verification Queue", href: "/dashboard/manager/verify", icon: CheckSquare },
+    { name: "Technician Portal", href: "/dashboard/manager/technician", icon: UserCog },
     { name: "Reports & Exports", href: "/dashboard/manager/reports", icon: FileSpreadsheet },
     { name: "Manage Report Formats", href: "/dashboard/manager/report-formats", icon: Layers },
     { name: "Import Past Data", href: "/dashboard/manager/import", icon: Upload },
@@ -116,6 +119,7 @@ export default function ManagerLayout({
     { name: "Private Samples", href: "/dashboard/manager/private-samples", icon: Droplets },
     { name: "Plant Operator", href: "/dashboard/manager/plant-operator", icon: HardHat },
     { name: "Inventory Management", href: "/dashboard/manager/inventory", icon: Package },
+    { name: "Calibration Schedule", href: "/dashboard/manager/calibration", icon: Gauge },
     { name: "Breakage Monitoring", href: "/dashboard/manager/breakages", icon: ShieldAlert },
   ];
 
