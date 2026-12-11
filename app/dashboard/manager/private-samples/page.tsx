@@ -8,6 +8,9 @@
  *  2. Sub-category (optional) e.g. Physical/Chemical Requirement
  *  3. Type parameter name + unit + price, add to the list, save all in one go
  *     (parameters that don't exist yet are created automatically)
+ *  4. Optional "standard" limits per parameter (e.g. Inland Surface Waters, Agriculture purposes).
+ *     The standard columns are managed with the "Standards" button (add / rename / delete)
+ *     and are kept for the customer's personal report.
  *
  * All data is loaded from / saved to the database through
  *   /api/manager/private-prices, /api/manager/private-categories and /api/manager/parameters.
@@ -16,11 +19,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Plus, Loader2, Droplets, Trash2, Search, CheckCircle2, AlertCircle, X, Edit3,
-  ChevronDown, ChevronLeft, ChevronRight, Check, Tag, Layers, FolderPlus, Save, FileText, ClipboardList, BarChart3,
+  ChevronDown, ChevronLeft, ChevronRight, Check, Tag, Layers, FolderPlus, Save, FileText, ClipboardList, BarChart3, ListChecks,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatChem, formatUnit } from "@/lib/chemFormat";
 import { uniqueByParameter, billableTotal } from "@/lib/privateBilling";
+import { limitsToMap, type PrivateStandard, type LimitMap } from "@/lib/privateStandards";
 import BillWizard from "./BillWizard";
 import BillStatusModal from "./BillStatusModal";
 import BillReportModal from "./BillReportModal";
@@ -66,7 +70,9 @@ type PriceRow = {
   parameterName: string;
   unit: string | null;
   price: number;
+  limits: LimitMap; // standardId -> limit text
 };
+type BulkItem = { name: string; unit: string; price: string; limits: LimitMap };
 
 /* ───────────────────────── helpers ───────────────────────── */
 
@@ -107,6 +113,7 @@ const toRow = (r: any): PriceRow => ({
   parameterName: r.parameter.name,
   unit: r.parameter.unit ?? null,
   price: r.price,
+  limits: limitsToMap(r.limits),
 });
 
 /* ───────────────────────── glass dropdown ───────────────────────── */
@@ -249,6 +256,7 @@ export default function PrivateSamplesPage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [subs, setSubs] = useState<SubCategory[]>([]);
   const [prices, setPrices] = useState<PriceRow[]>([]);
+  const [standards, setStandards] = useState<PrivateStandard[]>([]); // extra columns: Inland Surface Waters ...
   const [loading, setLoading] = useState(true);
   const [activeCat, setActiveCat] = useState<string>("");
   const [search, setSearch] = useState("");
@@ -261,6 +269,14 @@ export default function PrivateSamplesPage() {
   // inline price edit
   const [editPriceId, setEditPriceId] = useState<string | null>(null);
   const [editPriceVal, setEditPriceVal] = useState("");
+  const [editLimits, setEditLimits] = useState<LimitMap>({});
+
+  // standards (extra columns) manager modal
+  const [stdOpen, setStdOpen] = useState(false);
+  const [stdNew, setStdNew] = useState("");
+  const [stdEditId, setStdEditId] = useState<string | null>(null);
+  const [stdEditName, setStdEditName] = useState("");
+  const [stdBusy, setStdBusy] = useState(false);
 
   // category / sub-category name modal
   const [nameModal, setNameModal] = useState<NameModal>(null);
@@ -273,10 +289,11 @@ export default function PrivateSamplesPage() {
   const [bErr, setBErr] = useState("");
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
-  const [bItems, setBItems] = useState<{ name: string; unit: string; price: string }[]>([]);
+  const [bItems, setBItems] = useState<BulkItem[]>([]);
   const [dName, setDName] = useState("");
   const [dUnit, setDUnit] = useState("");
   const [dPrice, setDPrice] = useState("");
+  const [dLimits, setDLimits] = useState<LimitMap>({});
   const [bSaving, setBSaving] = useState(false);
 
   useEffect(() => {
@@ -290,24 +307,26 @@ export default function PrivateSamplesPage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (stdOpen) { setStdOpen(false); return; }
       setNameModal(null);
       if (bulkOpen && bItems.length === 0 && !dName) setBulkOpen(false);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [bulkOpen, bItems.length, dName]);
+  }, [bulkOpen, bItems.length, dName, stdOpen]);
 
   // Load categories, prices and the parameter list from the database
   useEffect(() => {
     (async () => {
       const [pr, pa] = await Promise.all([
-        api<{ categories: (Category & { subCategories: SubCategory[] })[]; prices: any[] }>("/api/manager/private-prices"),
+        api<{ categories: (Category & { subCategories: SubCategory[] })[]; prices: any[]; standards?: PrivateStandard[] }>("/api/manager/private-prices"),
         api<Parameter[]>("/api/manager/parameters"),
       ]);
       if (pr.ok && pr.data) {
         setCategories(pr.data.categories.map((c) => ({ id: c.id, name: c.name })));
         setSubs(pr.data.categories.flatMap((c) => c.subCategories.map((s) => ({ id: s.id, categoryId: c.id, name: s.name }))));
         setPrices(pr.data.prices.map(toRow));
+        setStandards(pr.data.standards ?? []);
         setActiveCat((cur) => cur || pr.data!.categories[0]?.id || "");
       } else {
         setToast({ message: pr.error || "Failed to load prices", type: "error" });
@@ -422,21 +441,70 @@ export default function PrivateSamplesPage() {
     setToast({ message: "Sub-category deleted", type: "success" });
   };
 
+  /* ── standards (extra columns): add / rename / delete ── */
+
+  const addStandard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = stdNew.trim();
+    if (!name) return setToast({ message: "Type a name first", type: "error" });
+    if (standards.some((x) => key(x.name) === key(name)))
+      return setToast({ message: "A standard with this name already exists", type: "error" });
+    setStdBusy(true);
+    const res = await api<PrivateStandard>("/api/manager/private-standards", { method: "POST", body: JSON.stringify({ name }) });
+    setStdBusy(false);
+    const created = res.data;
+    if (!res.ok || !created) return setToast({ message: res.error || "Failed to add", type: "error" });
+    setStandards((ss) => [...ss, created]);
+    setStdNew("");
+    setToast({ message: `"${created.name}" added`, type: "success" });
+  };
+
+  const saveStandardName = async () => {
+    const name = stdEditName.trim();
+    if (!stdEditId) return;
+    if (!name) return setToast({ message: "Name is required", type: "error" });
+    if (standards.some((x) => key(x.name) === key(name) && x.id !== stdEditId))
+      return setToast({ message: "A standard with this name already exists", type: "error" });
+    setStdBusy(true);
+    const res = await api<PrivateStandard>("/api/manager/private-standards", { method: "PUT", body: JSON.stringify({ id: stdEditId, name }) });
+    setStdBusy(false);
+    const updated = res.data;
+    if (!res.ok || !updated) return setToast({ message: res.error || "Failed to rename", type: "error" });
+    setStandards((ss) => ss.map((x) => (x.id === updated.id ? updated : x)));
+    setStdEditId(null);
+    setToast({ message: "Renamed", type: "success" });
+  };
+
+  const deleteStandard = async (st: PrivateStandard) => {
+    const used = prices.filter((p) => p.limits[st.id]).length;
+    if (!confirm(`Delete "${st.name}"${used ? ` and the ${used} limit(s) typed under it` : ""}?`)) return;
+    const res = await api(`/api/manager/private-standards?id=${encodeURIComponent(st.id)}`, { method: "DELETE" });
+    if (!res.ok) return setToast({ message: res.error || "Failed to delete", type: "error" });
+    const drop = (m: LimitMap) => { const { [st.id]: _gone, ...rest } = m; return rest; };
+    setStandards((ss) => ss.filter((x) => x.id !== st.id));
+    setPrices((ps) => ps.map((p) => (p.limits[st.id] !== undefined ? { ...p, limits: drop(p.limits) } : p)));
+    setBItems((items) => items.map((i) => ({ ...i, limits: drop(i.limits) })));
+    setDLimits(drop);
+    setEditLimits(drop);
+    setToast({ message: "Standard deleted", type: "success" });
+  };
+
   /* ── price row edit / delete ── */
 
-  const startEditPrice = (r: PriceRow) => { setEditPriceId(r.id); setEditPriceVal(String(r.price)); };
+  const startEditPrice = (r: PriceRow) => { setEditPriceId(r.id); setEditPriceVal(String(r.price)); setEditLimits({ ...r.limits }); };
 
   const commitEditPrice = async () => {
     const n = Number(editPriceVal);
     if (editPriceVal === "" || !Number.isFinite(n) || n < 0) return setToast({ message: "Enter a valid price", type: "error" });
     const res = await api<any>("/api/manager/private-prices", {
       method: "PUT",
-      body: JSON.stringify({ id: editPriceId, price: n }),
+      body: JSON.stringify({ id: editPriceId, price: n, limits: editLimits }),
     });
     if (!res.ok || !res.data) return setToast({ message: res.error || "Failed to update price", type: "error" });
-    setPrices((ps) => ps.map((p) => (p.id === editPriceId ? { ...p, price: res.data.price } : p)));
+    const saved = toRow(res.data);
+    setPrices((ps) => ps.map((p) => (p.id === editPriceId ? { ...p, price: saved.price, limits: saved.limits } : p)));
     setEditPriceId(null);
-    setToast({ message: "Price updated", type: "success" });
+    setToast({ message: "Updated", type: "success" });
   };
 
   const deleteRow = async (r: PriceRow) => {
@@ -457,6 +525,7 @@ export default function PrivateSamplesPage() {
     setDName("");
     setDUnit("");
     setDPrice("");
+    setDLimits({});
     setBErr("");
     setPasteText("");
     setPasteOpen(false);
@@ -486,6 +555,11 @@ export default function PrivateSamplesPage() {
     const unit = priced?.unit ?? known?.unit ?? "";
     if (!dUnit && unit) setDUnit(unit);
     if (!dPrice && priced) setDPrice(String(priced.price));
+    // reuse the limits already typed for this parameter elsewhere
+    if (Object.keys(dLimits).length === 0) {
+      const withLimits = prices.find((p) => key(p.parameterName) === k && Object.keys(p.limits).length > 0);
+      if (withLimits) setDLimits({ ...withLimits.limits });
+    }
   };
 
   // add the typed parameter (name + unit + price) to the list
@@ -503,10 +577,13 @@ export default function PrivateSamplesPage() {
       );
 
     setBErr("");
-    setBItems((items) => [...items, { name, unit: dUnit.trim(), price: dPrice }]);
+    const limits: LimitMap = {};
+    for (const [id, v] of Object.entries(dLimits)) if (v.trim()) limits[id] = v.trim();
+    setBItems((items) => [...items, { name, unit: dUnit.trim(), price: dPrice, limits }]);
     setDName("");
     setDUnit("");
     setDPrice("");
+    setDLimits({});
     document.getElementById("typed-param-name")?.focus();
   };
 
@@ -517,7 +594,7 @@ export default function PrivateSamplesPage() {
     if (bTargets.length === 0) return setBErr("Tick at least one sub-category first");
 
     const seen = new Set(bItems.map((i) => key(i.name)));
-    const added: { name: string; unit: string; price: string }[] = [];
+    const added: BulkItem[] = [];
     const bad: string[] = [];
 
     for (const line of lines) {
@@ -530,7 +607,7 @@ export default function PrivateSamplesPage() {
       if (seen.has(key(name))) { bad.push(`"${name}" (duplicate in list)`); continue; }
       if (bTargets.every((t) => existsIn(name, t))) { bad.push(`"${name}" (already priced)`); continue; }
       seen.add(key(name));
-      added.push({ name, unit, price });
+      added.push({ name, unit, price, limits: {} });
     }
 
     if (added.length) setBItems((items) => [...items, ...added]);
@@ -565,7 +642,7 @@ export default function PrivateSamplesPage() {
         body: JSON.stringify({
           categoryId: bCat,
           subCategoryId: t === NONE ? null : t,
-          items: items.map((s) => ({ name: s.name, unit: s.unit || null, price: Number(s.price) })),
+          items: items.map((s) => ({ name: s.name, unit: s.unit || null, price: Number(s.price), limits: s.limits })),
         }),
       });
       if (res.ok && res.data) created.push(...res.data.map(toRow));
@@ -622,6 +699,13 @@ export default function PrivateSamplesPage() {
             className={`${btnGlass} h-11 px-3 sm:px-4 text-xs sm:text-sm justify-center flex items-center gap-1.5 sm:gap-2`}
           >
             <FolderPlus size={18} /> Category
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => setStdOpen(true)}
+            className={`${btnGlass} h-11 px-3 sm:px-4 text-xs sm:text-sm justify-center flex items-center gap-1.5 sm:gap-2`}
+          >
+            <ListChecks size={18} /> Standards
           </Button>
           <Button
             onClick={() => setBillOpen(true)}
@@ -779,12 +863,25 @@ export default function PrivateSamplesPage() {
                         const editing = editPriceId === r.id;
                         return (
                           /* phones: name on the first line, price + buttons on the second line; sm and up: one line */
-                          <div key={r.id} className="px-4 sm:px-5 py-3 sm:py-2.5 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 hover:bg-white/40 transition-colors">
+                          <div key={r.id} className="px-4 sm:px-5 py-3 sm:py-2.5 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-3 hover:bg-white/40 transition-colors">
                             <div className="flex items-start gap-3 min-w-0 flex-1">
                               <span className="w-9 text-[11px] font-semibold text-slate-400 flex-shrink-0 pt-0.5 sm:pt-0">{g.id ? `${gi + 1}.${ri + 1}` : ri + 1}</span>
                               <div className="min-w-0 flex-1">
                                 <p className="text-sm font-semibold text-slate-800 break-words sm:truncate" title={formatChem(r.parameterName)}>{formatChem(r.parameterName)}</p>
                                 {r.unit && <p className="text-[11px] text-slate-500">{formatUnit(r.unit)}</p>}
+                                {!editing && standards.some((st) => r.limits[st.id]) && (
+                                  <div className="mt-1 flex flex-wrap gap-1">
+                                    {standards.filter((st) => r.limits[st.id]).map((st) => (
+                                      <span
+                                        key={st.id}
+                                        title={`${st.name}: ${r.limits[st.id]}`}
+                                        className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-700 border border-sky-500/20 break-words max-w-full"
+                                      >
+                                        <b className="font-semibold">{st.name}:</b> {r.limits[st.id]}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
                                 {(() => {
                                   const others = catRows.filter((x) => x.parameterId === r.parameterId && x.id !== r.id);
                                   if (others.length === 0) return null;
@@ -822,9 +919,29 @@ export default function PrivateSamplesPage() {
                               <div className="flex items-center justify-between sm:justify-end gap-1 pl-12 sm:pl-0">
                                 <span className="text-sm font-bold text-blue-700 tabular-nums">{money(r.price)}</span>
                                 <div className="flex items-center gap-0.5">
-                                  <button onClick={() => startEditPrice(r)} aria-label={`Edit price of ${r.parameterName}`} className={`${iconBtn} text-blue-600 hover:bg-blue-500/10`} title="Edit price"><Edit3 size={16} /></button>
+                                  <button onClick={() => startEditPrice(r)} aria-label={`Edit price of ${r.parameterName}`} className={`${iconBtn} text-blue-600 hover:bg-blue-500/10`} title="Edit price & limits"><Edit3 size={16} /></button>
                                   <button onClick={() => deleteRow(r)} aria-label={`Remove ${r.parameterName}`} className={`${iconBtn} text-red-500 hover:bg-red-500/10`} title="Remove"><Trash2 size={16} /></button>
                                 </div>
+                              </div>
+                            )}
+
+                            {editing && standards.length > 0 && (
+                              <div className="w-full pl-12 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                {standards.map((st) => (
+                                  <label key={st.id} className="space-y-1 block">
+                                    <span className="text-[11px] font-semibold text-slate-600">{st.name}</span>
+                                    <input
+                                      value={editLimits[st.id] ?? ""}
+                                      onChange={(e) => setEditLimits((m) => ({ ...m, [st.id]: e.target.value }))}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") commitEditPrice();
+                                        if (e.key === "Escape") setEditPriceId(null);
+                                      }}
+                                      placeholder="e.g. 6.0 - 8.5"
+                                      className={glassField}
+                                    />
+                                  </label>
+                                ))}
                               </div>
                             )}
                           </div>
@@ -887,7 +1004,7 @@ export default function PrivateSamplesPage() {
       )}
 
       {/* Floating "add prices" button for phones (the header button scrolls out of view) */}
-      {!loading && categories.length > 0 && !bulkOpen && !nameModal && !billOpen && !statusOpen && !reportOpen && (
+      {!loading && categories.length > 0 && !bulkOpen && !nameModal && !stdOpen && !billOpen && !statusOpen && !reportOpen && (
         <button
           type="button"
           onClick={() => openBulk()}
@@ -1073,6 +1190,41 @@ export default function PrivateSamplesPage() {
               >
                 <Plus size={14} /> Add
               </Button>
+
+              {/* Standard limits (Inland Surface Waters, Agriculture purposes ...) */}
+              <div className="col-span-2 sm:col-span-4 space-y-2 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Standard limits <span className="font-normal text-slate-400">(optional – used in the customer report)</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setStdOpen(true)}
+                    className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer flex items-center gap-1 py-1"
+                  >
+                    <ListChecks size={13} /> Add / rename columns
+                  </button>
+                </div>
+                {standards.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">
+                    No standard columns yet. Press &quot;Add / rename columns&quot; to add one, e.g. Inland Surface Waters.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {standards.map((st) => (
+                      <label key={st.id} className="space-y-1 block">
+                        <span className="text-[11px] font-semibold text-slate-600">{st.name}</span>
+                        <input
+                          value={dLimits[st.id] ?? ""}
+                          onChange={(e) => setDLimits((m) => ({ ...m, [st.id]: e.target.value }))}
+                          placeholder="e.g. 6.0 - 8.5"
+                          className={glassField}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
             </form>
 
             {pasteOpen && (
@@ -1126,6 +1278,26 @@ export default function PrivateSamplesPage() {
                         {skipIn.length > 0 && (
                           <p className="text-[10px] text-amber-600 break-words">Already in {skipIn.map(targetName).join(", ")} – will be skipped there</p>
                         )}
+                        {standards.length > 0 && (
+                          <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {standards.map((st) => (
+                              <label key={st.id} className="block">
+                                <span className="text-[10px] text-slate-500">{st.name}</span>
+                                <input
+                                  value={s.limits[st.id] ?? ""}
+                                  onChange={(e) =>
+                                    setBItems((items) =>
+                                      items.map((x) => (x.name === s.name ? { ...x, limits: { ...x.limits, [st.id]: e.target.value } } : x))
+                                    )
+                                  }
+                                  placeholder="limit"
+                                  aria-label={`${st.name} limit of ${s.name}`}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-white/70 bg-white/80 text-base sm:text-[11px] text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+                                />
+                              </label>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <input
                         type="number"
@@ -1164,6 +1336,89 @@ export default function PrivateSamplesPage() {
               </p>
             </div>
           )}
+        </Modal>
+      )}
+
+      {/* ───────── Standards (extra columns) modal ───────── */}
+      {stdOpen && (
+        <Modal
+          title="Standards (extra columns)"
+          icon={<ListChecks size={20} className="text-blue-600" />}
+          onClose={() => setStdOpen(false)}
+          footer={
+            <Button
+              type="button"
+              onClick={() => setStdOpen(false)}
+              className={`${btnPrimary} w-full sm:w-auto h-11 sm:h-10 px-6 justify-center`}
+            >
+              Done
+            </Button>
+          }
+        >
+          <p className="text-xs text-slate-600">
+            Each standard becomes an extra column next to every parameter (e.g. <b>Inland Surface Waters</b>,{" "}
+            <b>Agriculture purposes</b>). Add as many as you need and rename them any time – the limits already typed are kept.
+          </p>
+
+          <form onSubmit={addStandard} className="flex gap-2">
+            <input
+              autoFocus={canAutoFocus()}
+              value={stdNew}
+              onChange={(e) => setStdNew(e.target.value)}
+              placeholder="New standard name, e.g. Inland Surface Waters"
+              maxLength={80}
+              className={glassField}
+            />
+            <Button
+              type="submit"
+              disabled={stdBusy}
+              className={`${btnPrimary} h-11 sm:h-[42px] px-4 text-xs flex items-center justify-center gap-1.5 shrink-0`}
+            >
+              {stdBusy && !stdEditId ? <Loader2 className="animate-spin h-4 w-4" /> : <Plus size={14} />} Add
+            </Button>
+          </form>
+
+          <div className="rounded-2xl border border-white/70 bg-white/50 backdrop-blur-xl divide-y divide-white/60 overflow-hidden">
+            {standards.length === 0 && <p className="px-4 py-6 text-xs text-slate-500 text-center">No standards yet.</p>}
+            {standards.map((st) =>
+              stdEditId === st.id ? (
+                <div key={st.id} className="px-3 py-2.5 flex items-center gap-2">
+                  <input
+                    autoFocus
+                    value={stdEditName}
+                    onChange={(e) => setStdEditName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") { e.preventDefault(); saveStandardName(); }
+                      if (e.key === "Escape") { e.stopPropagation(); setStdEditId(null); }
+                    }}
+                    maxLength={80}
+                    className={glassField}
+                    aria-label="Standard name"
+                  />
+                  <button onClick={saveStandardName} disabled={stdBusy} aria-label="Save name" className={`${iconBtn} text-emerald-600 hover:bg-emerald-500/10`} title="Save">
+                    {stdBusy ? <Loader2 className="animate-spin h-4 w-4" /> : <Check size={18} />}
+                  </button>
+                  <button onClick={() => setStdEditId(null)} aria-label="Cancel" className={`${iconBtn} text-slate-400 hover:bg-slate-500/10`} title="Cancel"><X size={18} /></button>
+                </div>
+              ) : (
+                <div key={st.id} className="px-4 py-2.5 flex items-center gap-2">
+                  <span className="flex-1 min-w-0 text-sm font-semibold text-slate-800 break-words">{st.name}</span>
+                  <button
+                    onClick={() => { setStdEditId(st.id); setStdEditName(st.name); }}
+                    aria-label={`Rename ${st.name}`}
+                    className={`${iconBtn} text-blue-600 hover:bg-blue-500/10`}
+                    title="Rename"
+                  ><Edit3 size={16} /></button>
+                  <button
+                    onClick={() => deleteStandard(st)}
+                    aria-label={`Delete ${st.name}`}
+                    className={`${iconBtn} text-red-500 hover:bg-red-500/10`}
+                    title="Delete"
+                  ><Trash2 size={16} /></button>
+                </div>
+              )
+            )}
+          </div>
         </Modal>
       )}
 

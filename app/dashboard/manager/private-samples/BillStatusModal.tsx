@@ -8,14 +8,25 @@
  *   Pending     the manager typed the receipt number and pressed "Start" (the tests of the bill have started)
  *   Complete    the manager marked the tests as finished
  *
+ * A bill that is still Processing also shows the receipt the customer sent on the Track page (receipt number + photo).
+ * The manager checks it, then either starts the bill with the receipt number, or sends the receipt back to the customer
+ * ("Not clear image, resend" / "Not match, recheck" / "Others" + a message). The customer sees it on the Track page and by e-mail.
+ *
+ * A Complete bill shows a "Generate Report" button: the manager types the result (and test method) of every test and downloads the
+ * customer's Test Report PDF (see TestReportModal).
+ *
+ * "Clicked by mistake? Go back" works for one hour after Start / Complete. After that it is locked (the server checks it too).
+ *
  * The manager types the bill number (e.g. 2027/NW/WR/001, or just 001), sees the bill and its status,
  * and moves it to the next step. All bills are listed below with a filter per status.
  */
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { X, Search, Loader2, ClipboardList, Check, Play, CheckCircle2, Undo2, AlertCircle, Phone, CalendarDays, Receipt, User } from "lucide-react";
+import { X, Search, Loader2, ClipboardList, Check, Play, CheckCircle2, Undo2, Lock, AlertCircle, Phone, CalendarDays, Receipt, User, Send, ExternalLink, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { QUOTATION_STATUSES, STATUS_LABEL, RECEIPT_NO_MAX, RECEIPT_NO_PATTERN, type QuotationRecord, type QuotationStatus } from "@/lib/quotationStatus";
+import { QUOTATION_STATUSES, STATUS_LABEL, RECEIPT_NO_MAX, RECEIPT_NO_PATTERN, statusChangedAt, undoMsLeft, type QuotationRecord, type QuotationStatus } from "@/lib/quotationStatus";
+import { RECEIPT_REJECT_REASONS, REJECT_MESSAGE_MAX, type ReceiptRejectReason } from "@/lib/receiptUpload";
+import TestReportModal from "./TestReportModal";
 
 type Filter = "ALL" | QuotationStatus;
 type Counts = Record<QuotationStatus, number>;
@@ -43,6 +54,177 @@ const field =
 const receiptField =
   "block w-full h-12 px-4 rounded-2xl border-2 bg-white text-base font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:ring-4 disabled:opacity-60";
 
+// The receipt the customer sent on the public Track page: its number, its photo, and a way to send it back.
+function CustomerReceiptPanel({ bill, onUseNumber, onSent }: { bill: QuotationRecord; onUseNumber: (n: string) => void; onSent: (updated: QuotationRecord, email: string) => void }) {
+  const r = bill.receipt;
+  const [reason, setReason] = useState<ReceiptRejectReason | "">("");
+  const [message, setMessage] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [zoom, setZoom] = useState(false);
+
+  const msg = message.trim();
+  const canSend = !!reason && (reason !== "OTHER" || (msg.length > 0 && msg.length <= REJECT_MESSAGE_MAX)) && !sending;
+
+  const send = async () => {
+    if (!canSend) return;
+    setSending(true);
+    setError("");
+    try {
+      const res = await fetch("/api/manager/private-quotations/receipt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: bill.id, reason, message: reason === "OTHER" ? msg : undefined }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json.data) throw new Error(json?.error || "Could not send the receipt back");
+      onSent(json.data as QuotationRecord, String(json.email ?? ""));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not send the receipt back");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  if (!r) {
+    return (
+      <div className="mt-5 rounded-2xl border border-dashed border-slate-300 bg-white p-4">
+        <p className="text-sm font-bold text-slate-800">Customer&apos;s receipt</p>
+        <p className="mt-1 text-xs text-slate-500 leading-relaxed">
+          The customer has not sent a receipt on the Track page yet. You can still start the bill by typing the receipt number below.
+        </p>
+      </div>
+    );
+  }
+
+  const photoUrl = `/api/manager/private-quotations/receipt/image?id=${encodeURIComponent(bill.id)}&v=${encodeURIComponent(r.submittedAt)}`;
+  const rej = r.rejection;
+  const rejLabel = rej ? RECEIPT_REJECT_REASONS.find((x) => x.key === rej.reason)?.label ?? "Sent back" : "";
+
+  return (
+    <div className="mt-5 rounded-2xl border border-blue-200 bg-blue-50/40 p-4 space-y-3.5">
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-sm font-bold text-slate-900">Customer&apos;s receipt</p>
+        <p className="text-[11px] text-slate-500 text-right">Sent {fmtDateTime(r.submittedAt)}</p>
+      </div>
+
+      <div className="flex flex-col sm:flex-row gap-4">
+        {/* the photo */}
+        <button type="button" onClick={() => setZoom(true)} className="group relative shrink-0 self-start rounded-xl overflow-hidden border border-slate-200 bg-white" title="Click to see the photo bigger">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={photoUrl} alt="Receipt photo sent by the customer" className="h-44 w-full sm:w-44 object-cover" />
+          <span className="absolute inset-x-0 bottom-0 bg-slate-900/60 text-white text-[11px] font-semibold py-1 flex items-center justify-center gap-1 opacity-90 group-hover:opacity-100">
+            <ExternalLink size={12} /> View bigger
+          </span>
+        </button>
+
+        <div className="min-w-0 flex-1 space-y-2.5">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Receipt number the customer typed</p>
+            <p className="mt-0.5 text-xl font-extrabold tracking-wide text-slate-900 break-all">{r.receiptNo}</p>
+            <button type="button" onClick={() => onUseNumber(r.receiptNo)} className="mt-1 text-xs font-semibold text-blue-700 hover:underline">
+              Use this number to start the bill
+            </button>
+          </div>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Check that this number is the same as the number on the photo. If it is, type it below and press <b>Start</b>. If not, send the receipt back to the customer.
+          </p>
+        </div>
+      </div>
+
+      {/* already sent back */}
+      {rej && (
+        <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-3 text-sm">
+          <p className="font-bold text-amber-900">
+            Sent back to the customer: {rejLabel}
+          </p>
+          {rej.message && <p className="mt-0.5 text-amber-900/90 leading-relaxed">{rej.message}</p>}
+          <p className="mt-1 text-[11px] text-amber-800/80">
+            {fmtDateTime(rej.at)}
+            {rej.by ? ` by ${rej.by}` : ""} · {rej.emailed ? "E-mail sent" : bill.customerEmail ? "E-mail not sent" : "No customer e-mail on this bill"} · Waiting for the customer to send a new receipt
+          </p>
+        </div>
+      )}
+
+      {/* send it back */}
+      <div className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2.5">
+        <label htmlFor="reject-reason" className="block text-sm font-bold text-slate-800">
+          {rej ? "Send another message to the customer" : "Something wrong with this receipt?"}
+        </label>
+        <select
+          id="reject-reason"
+          value={reason}
+          onChange={(e) => {
+            setReason(e.target.value as ReceiptRejectReason | "");
+            setError("");
+          }}
+          disabled={sending}
+          className={`${field} cursor-pointer`}
+        >
+          <option value="">Choose a reason...</option>
+          {RECEIPT_REJECT_REASONS.map((x) => (
+            <option key={x.key} value={x.key}>
+              {x.label}
+            </option>
+          ))}
+        </select>
+
+        {reason && reason !== "OTHER" && (
+          <p className="text-xs text-slate-500 leading-relaxed">
+            The customer will see: <span className="font-medium text-slate-700">{RECEIPT_REJECT_REASONS.find((x) => x.key === reason)?.message}</span>
+          </p>
+        )}
+
+        {reason === "OTHER" && (
+          <div>
+            <textarea
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              maxLength={REJECT_MESSAGE_MAX}
+              rows={3}
+              placeholder="Type the message for the customer..."
+              disabled={sending}
+              className="w-full px-4 py-3 rounded-2xl border border-slate-200 bg-white text-sm font-medium text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/60 resize-none"
+            />
+            <p className="mt-1 text-[11px] text-slate-400 text-right">{msg.length}/{REJECT_MESSAGE_MAX}</p>
+          </div>
+        )}
+
+        {error && (
+          <p className="flex items-center gap-1.5 text-xs font-semibold text-red-600">
+            <AlertCircle size={14} className="shrink-0" /> {error}
+          </p>
+        )}
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            {bill.customerEmail ? `The customer is told on the Track page and by e-mail (${bill.customerEmail}).` : "This bill has no customer e-mail, so the customer is told on the Track page only."}
+          </p>
+          <Button
+            type="button"
+            onClick={send}
+            disabled={!canSend}
+            className="bg-amber-500 hover:bg-amber-600 text-white rounded-full h-10 px-5 font-semibold cursor-pointer flex items-center justify-center gap-2 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {sending ? <Loader2 size={16} className="animate-spin" /> : <Send size={15} />} Send to customer
+          </Button>
+        </div>
+      </div>
+
+      {/* big photo */}
+      {zoom && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/80 p-4" onClick={(e) => { e.stopPropagation(); setZoom(false); }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={photoUrl} alt="Receipt photo sent by the customer" className="max-h-[92vh] max-w-full rounded-xl bg-white object-contain shadow-2xl" />
+          <button type="button" className="absolute top-4 right-4 p-2 rounded-full bg-white/90 text-slate-700 hover:bg-white" aria-label="Close photo">
+            <X size={18} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function BillStatusModal({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState(""); // what the manager typed
   const [appliedQ, setAppliedQ] = useState(""); // what the list is filtered with (set when Find is pressed)
@@ -53,8 +235,14 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [receiptNo, setReceiptNo] = useState(""); // receipt number typed before "Start"
+  const [reportFor, setReportFor] = useState<QuotationRecord | null>(null); // the Complete bill whose Test Report pop-up is open
   const [notice, setNotice] = useState<{ type: "ok" | "error" | "info"; text: string } | null>(null);
   const detailRef = useRef<HTMLDivElement>(null);
+  const [now, setNow] = useState(() => Date.now()); // ticks, so the "time left to undo" counts down while the pop-up is open
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(id);
+  }, []);
 
   // Loads the list (+ the numbers on the tabs). Returns the rows so "Find" can open a single match straight away.
   const fetchList = useCallback(async (q: string, f: Filter): Promise<QuotationRecord[] | null> => {
@@ -93,7 +281,7 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
 
   const open = (q: QuotationRecord) => {
     setSelected(q);
-    setReceiptNo("");
+    setReceiptNo(q.receipt?.receiptNo ?? ""); // the number the customer typed (the manager checks it against the photo)
     setNotice(null);
     // on a phone the details are under the list: bring them into view
     if (typeof window !== "undefined" && window.innerWidth < 1024) setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
@@ -166,6 +354,21 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
     }
   };
 
+  // the receipt was sent back to the customer
+  const onReceiptSent = (updated: QuotationRecord, email: string) => {
+    setSelected(updated);
+    const how =
+      email === "sent"
+        ? `An e-mail was sent to ${updated.customerEmail}.`
+        : email === "simulated"
+        ? "The e-mail was not really sent (e-mail is not set up on this computer)."
+        : email === "failed"
+        ? "The e-mail could not be sent. The customer still sees the message on the Track page."
+        : "This bill has no customer e-mail, so the customer sees the message on the Track page only.";
+    setNotice({ type: "ok", text: `Receipt sent back to the customer (${updated.refNo}). ${how}` });
+    fetchList(appliedQ, filter);
+  };
+
   const total = counts.PROCESSING + counts.PENDING + counts.COMPLETE;
   const tabs: { key: Filter; label: string; n: number }[] = [
     { key: "ALL", label: "All", n: total },
@@ -181,8 +384,11 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
       ]
     : [];
   const idx = selected ? QUOTATION_STATUSES.indexOf(selected.status) : 0;
+  const undoLeft = selected ? undoMsLeft(statusChangedAt(selected), now) : 0; // 0 = locked
+  const undoMinutes = Math.max(1, Math.ceil(undoLeft / 60_000));
 
   return (
+    <>
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/40 backdrop-blur-sm" onClick={() => !busy && onClose()}>
       <div
         className="bg-white shadow-2xl rounded-3xl w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden"
@@ -385,6 +591,16 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
                       })}
                     </ol>
 
+                    {/* the receipt the customer sent on the Track page */}
+                    {selected.status === "PROCESSING" && (
+                      <CustomerReceiptPanel
+                        key={`${selected.id}|${selected.receipt?.submittedAt ?? ""}|${selected.receipt?.rejection?.at ?? ""}`}
+                        bill={selected}
+                        onUseNumber={(n) => setReceiptNo(n)}
+                        onSent={onReceiptSent}
+                      />
+                    )}
+
                     {/* the action for the current status */}
                     <div className="mt-5 rounded-2xl bg-slate-50 border border-slate-200 p-4">
                       {selected.status === "PROCESSING" && (
@@ -451,21 +667,47 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
                       )}
 
                       {selected.status === "COMPLETE" && (
-                        <p className="text-sm font-bold text-emerald-700 flex items-center gap-2">
-                          <CheckCircle2 size={18} /> All the tests of this bill are complete.
-                        </p>
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <p className="text-sm font-bold text-emerald-700 flex items-center gap-2">
+                            <CheckCircle2 size={18} /> All the tests of this bill are complete.
+                          </p>
+                          <Button
+                            onClick={() => setReportFor(selected)}
+                            className="bg-blue-600 hover:bg-blue-700 text-white rounded-full h-11 px-6 font-semibold cursor-pointer flex items-center justify-center gap-2 shrink-0"
+                          >
+                            <FileText size={16} /> Generate Report
+                          </Button>
+                        </div>
                       )}
 
                       {selected.status !== "PROCESSING" && (
                         <div className="mt-3 pt-3 border-t border-slate-200">
-                          <button
-                            type="button"
-                            onClick={() => act("undo")}
-                            disabled={busy}
-                            className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                          >
-                            <Undo2 size={13} /> Clicked by mistake? Go back to {selected.status === "COMPLETE" ? "Pending" : "Processing"}
-                          </button>
+                          {undoLeft > 0 ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => act("undo")}
+                                disabled={busy}
+                                className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                <Undo2 size={13} /> Clicked by mistake? Go back to {selected.status === "COMPLETE" ? "Pending" : "Processing"}
+                              </button>
+                              <p className="mt-1 text-[10px] text-slate-400">You can do this for {undoMinutes} more minute{undoMinutes === 1 ? "" : "s"}. After that the status is locked.</p>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled
+                                aria-disabled="true"
+                                title="The status can only be changed back within 1 hour"
+                                className="text-[11px] font-semibold text-slate-400 flex items-center gap-1.5 cursor-not-allowed"
+                              >
+                                <Lock size={13} /> Clicked by mistake? Go back to {selected.status === "COMPLETE" ? "Pending" : "Processing"}
+                              </button>
+                              <p className="mt-1 text-[10px] text-slate-400">Locked: more than 1 hour has passed since the status was changed.</p>
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
@@ -477,5 +719,7 @@ export default function BillStatusModal({ onClose }: { onClose: () => void }) {
         </div>
       </div>
     </div>
+    {reportFor && <TestReportModal billId={reportFor.id} refNo={reportFor.refNo} onClose={() => setReportFor(null)} />}
+    </>
   );
 }

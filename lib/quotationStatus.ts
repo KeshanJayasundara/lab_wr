@@ -28,7 +28,34 @@ export function testCostOf(q: { lines: unknown; subtotal: number; transport: num
   return null;
 }
 
+// "Clicked by mistake? Go back" works for ONE HOUR after the status was changed (Start / Complete).
+// After that the status is locked: nobody can step it back any more.
+export const UNDO_WINDOW_MS = 60 * 60 * 1000;
+export const UNDO_LOCKED_MESSAGE = "The status was changed more than 1 hour ago, so it can no longer be changed back.";
+
+// When the CURRENT status was set (Pending = when it was started, Complete = when it was completed)
+export function statusChangedAt(q: { status: string; startedAt: string | Date | null; completedAt: string | Date | null }): string | Date | null {
+  return q.status === "COMPLETE" ? q.completedAt : q.status === "PENDING" ? q.startedAt : null;
+}
+
+// Milliseconds left to undo (0 = locked, also when the time is unknown)
+export function undoMsLeft(changedAt: string | Date | null | undefined, now: number = Date.now()): number {
+  if (!changedAt) return 0;
+  const t = new Date(changedAt).getTime();
+  if (!Number.isFinite(t)) return 0;
+  return Math.max(0, UNDO_WINDOW_MS - (now - t));
+}
+
 export const isQuotationStatus = (v: unknown): v is QuotationStatus => typeof v === "string" && (QUOTATION_STATUSES as readonly string[]).includes(v);
+
+// What the customer sent on the public Track page (the photo itself is loaded separately, see /receipt/image)
+export type CustomerReceipt = {
+  receiptNo: string; // typed by the customer
+  submittedAt: string;
+  imageSize: number;
+  // set when the manager sent it back; null = waiting for the manager to check it
+  rejection: { reason: string; message: string; at: string; by: string | null; emailed: boolean } | null;
+};
 
 // Shape sent by /api/manager/private-quotations
 export type QuotationRecord = {
@@ -47,4 +74,5 @@ export type QuotationRecord = {
   startedBy: string | null;
   completedAt: string | null;
   completedBy: string | null;
+  receipt: CustomerReceipt | null; // the receipt the customer sent on the Track page (null = none yet)
 };

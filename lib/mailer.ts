@@ -262,3 +262,55 @@ export async function sendQuotationEmail(input: { to: string; customerName: stri
   });
   return { simulated: false };
 }
+
+/**
+ * Tells the customer that the receipt they sent on the Track page was not accepted, and why.
+ * In development, when SMTP_USER / SMTP_PASS are not set, nothing is sent (printed in the terminal, simulated: true).
+ */
+export async function sendReceiptRejectedEmail(input: { to: string; customerName: string; refNo: string; message: string; trackUrl: string }): Promise<{ simulated: boolean }> {
+  const user = (process.env.SMTP_USER || "").trim();
+  const pass = (process.env.SMTP_PASS || "").replace(/\s+/g, "");
+
+  if (!user || !pass) {
+    if (process.env.NODE_ENV !== "production") {
+      console.log(`\n[DEV ONLY] SMTP not configured. Receipt of ${input.refNo} sent back, e-mail to ${input.to}: ${input.message}\n`);
+      return { simulated: true };
+    }
+    throw new Error("SMTP is not configured (SMTP_USER / SMTP_PASS)");
+  }
+
+  const name = input.customerName || "Customer";
+  const safeName = escapeHtml(name);
+  const safeRef = escapeHtml(input.refNo);
+  const safeMsg = escapeHtml(input.message);
+  const safeUrl = escapeHtml(input.trackUrl);
+
+  await smtpSend({
+    host: process.env.SMTP_HOST || "smtp.gmail.com",
+    port: Number(process.env.SMTP_PORT || 465),
+    user,
+    pass,
+    from: process.env.SMTP_FROM || `"NWSDB Water Reclamation" <${user}>`,
+    to: input.to,
+    subject: `Please send your receipt again - report ${input.refNo}`,
+    text:
+      `Dear ${name},\n\n` +
+      `We checked the receipt you sent for report ${input.refNo}, but we could not accept it.\n\n` +
+      `${input.message}\n\n` +
+      `Please open ${input.trackUrl}, enter your reference number (${input.refNo}) and send the receipt number and a photo of the receipt again, so that we can start your tests.\n\n` +
+      `Telephone: ${QUOTATION.telephone}\nE-mail: ${QUOTATION.email}\n\n` +
+      `${QUOTATION.board}\n${QUOTATION.section}`,
+    html: `
+      <div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0f172a">
+        <h2 style="margin:0 0 12px">Please send your receipt again</h2>
+        <p>Dear ${safeName},</p>
+        <p>We checked the receipt you sent for report <b>${safeRef}</b>, but we could not accept it.</p>
+        <p style="background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:12px 14px;margin:16px 0">${safeMsg}</p>
+        <p>Please open the page below, enter your reference number <b>${safeRef}</b> and send the receipt number and a photo of the receipt again, so that we can start your tests.</p>
+        <p><a href="${safeUrl}" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;font-weight:700;padding:10px 20px;border-radius:999px">Send the receipt again</a></p>
+        <p style="color:#475569;font-size:14px">Telephone: ${escapeHtml(QUOTATION.telephone)}<br/>E-mail: ${escapeHtml(QUOTATION.email)}</p>
+        <p style="color:#94a3b8;font-size:12px;margin-top:24px">${escapeHtml(QUOTATION.board)}<br/>${escapeHtml(QUOTATION.section)}</p>
+      </div>`,
+  });
+  return { simulated: false };
+}

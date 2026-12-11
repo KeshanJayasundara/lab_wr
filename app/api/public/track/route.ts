@@ -5,7 +5,7 @@ import { QUOTATION_REF_PATTERN, colomboYear, formatQuotationRef } from "@/lib/qu
 
 // PUBLIC endpoint (no login): lets a customer follow their private-sample bill with the reference number
 // printed as "Our ref:" on the quotation.
-// It returns ONLY the status and the dates. Never the name, phone, e-mail, amounts or staff names.
+// It returns ONLY the status and the dates (and whether a receipt was sent). Never the name, phone, e-mail, amounts, staff names or the receipt itself.
 
 const NO_STORE = { "Cache-Control": "no-store, max-age=0" };
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: NO_STORE });
@@ -48,7 +48,7 @@ export async function GET(request: Request) {
   try {
     const q = await prisma.privateQuotation.findUnique({
       where: { refNo: ref },
-      select: { refNo: true, status: true, billDate: true, createdAt: true, startedAt: true, completedAt: true, updatedAt: true },
+      select: { refNo: true, status: true, billDate: true, createdAt: true, startedAt: true, completedAt: true, updatedAt: true, receiptUpload: { select: { submittedAt: true, rejectedAt: true, rejectMessage: true } } },
     });
     if (!q) {
       return json({ success: false, error: bare ? `We could not find a report numbered ${raw} for this year. If your quotation is from an earlier year, please enter the full reference, e.g. 2025/NW/WR/${raw.padStart(3, "0")}.` : "We could not find a report with that reference number. Please check it and try again." }, 404);
@@ -63,6 +63,9 @@ export async function GET(request: Request) {
         startedAt: q.startedAt ? q.startedAt.toISOString() : null,
         completedAt: q.completedAt ? q.completedAt.toISOString() : null,
         updatedAt: q.updatedAt.toISOString(),
+        receiptSubmittedAt: q.receiptUpload ? q.receiptUpload.submittedAt.toISOString() : null, // only "was a receipt sent", never the number or the photo
+        // the manager sent the receipt back: the customer sees why and sends a new one
+        receiptRejection: q.receiptUpload?.rejectedAt ? { message: q.receiptUpload.rejectMessage ?? "", at: q.receiptUpload.rejectedAt.toISOString() } : null,
       },
     });
   } catch (e) {

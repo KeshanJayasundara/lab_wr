@@ -1,31 +1,14 @@
 import { NextResponse } from "next/server";
-import type { Prisma, PrivateQuotation } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { verifyManagerUser } from "@/lib/managerAuth";
-import { isQuotationStatus, QUOTATION_STATUSES, RECEIPT_NO_MAX, RECEIPT_NO_PATTERN, type QuotationRecord } from "@/lib/quotationStatus";
+import { isQuotationStatus, RECEIPT_NO_MAX, RECEIPT_NO_PATTERN, UNDO_LOCKED_MESSAGE, undoMsLeft } from "@/lib/quotationStatus";
+import { RECEIPT_INCLUDE, toRecord } from "@/lib/quotationRecord";
 
 const fail = (error: string, status: number) => NextResponse.json({ success: false, error }, { status });
 const DB_HINT = "The database is not updated yet (the new receiptNo column is missing). Stop the server, run: npx prisma db push, then npx prisma generate, then npm run dev.";
 // Prisma P2022 / P2021 = a column / table of the schema does not exist in the database yet
 const isSchemaMismatch = (e: unknown) => ["P2022", "P2021"].includes((e as { code?: string })?.code ?? "");
-
-const toRecord = (q: PrivateQuotation): QuotationRecord => ({
-  id: q.id,
-  refNo: q.refNo,
-  customerName: q.customerName,
-  customerPhone: q.customerPhone,
-  customerEmail: q.customerEmail,
-  total: q.total,
-  billDate: q.billDate,
-  status: isQuotationStatus(q.status) ? q.status : "PROCESSING",
-  receiptNo: q.receiptNo,
-  createdAt: q.createdAt.toISOString(),
-  createdBy: q.createdBy,
-  startedAt: q.startedAt ? q.startedAt.toISOString() : null,
-  startedBy: q.startedBy,
-  completedAt: q.completedAt ? q.completedAt.toISOString() : null,
-  completedBy: q.completedBy,
-});
 
 // GET ?q=<bill number or customer name>&status=PROCESSING|PENDING|COMPLETE
 // q understands "2027/NW/WR/001", "2027-NW-WR-1" and a bare number like "001" (that number in any year).
@@ -58,7 +41,7 @@ export async function GET(request: Request) {
     }
 
     const [rows, grouped] = await Promise.all([
-      prisma.privateQuotation.findMany({ where, orderBy: { createdAt: "desc" }, take: 50 }),
+      prisma.privateQuotation.findMany({ where, orderBy: { createdAt: "desc" }, take: 50, include: RECEIPT_INCLUDE }),
       prisma.privateQuotation.groupBy({ by: ["status"], _count: { _all: true } }),
     ]);
 
@@ -76,6 +59,7 @@ export async function GET(request: Request) {
 //   start     PROCESSING -> PENDING    (the tests of the bill start; { receiptNo } is REQUIRED and is saved on the bill)
 //   complete  PENDING    -> COMPLETE   (the tests are finished)
 //   undo      COMPLETE -> PENDING, PENDING -> PROCESSING   (a step back, for a wrong click; going back to Processing clears the receipt number)
+//             ONLY within 1 hour of the change (Start / Complete). After that the status is locked.
 // The status is changed only if it is still what the screen showed, so two people cannot overwrite each other.
 export async function PATCH(request: Request) {
   const user = await verifyManagerUser(request);
@@ -114,9 +98,11 @@ export async function PATCH(request: Request) {
       from = "PENDING";
       data = { status: "COMPLETE", completedAt: now, completedBy: user.name };
     } else if (current.status === "COMPLETE") {
+      if (undoMsLeft(current.completedAt, now.getTime()) === 0) return fail(UNDO_LOCKED_MESSAGE, 403);
       from = "COMPLETE";
       data = { status: "PENDING", completedAt: null, completedBy: null };
     } else if (current.status === "PENDING") {
+      if (undoMsLeft(current.startedAt, now.getTime()) === 0) return fail(UNDO_LOCKED_MESSAGE, 403);
       from = "PENDING";
       data = { status: "PROCESSING", receiptNo: null, startedAt: null, startedBy: null };
     } else {
@@ -126,7 +112,7 @@ export async function PATCH(request: Request) {
     const changed = await prisma.privateQuotation.updateMany({ where: { id, status: from }, data });
     if (changed.count === 0) return fail("The status was changed by someone else. Please refresh.", 409);
 
-    const fresh = await prisma.privateQuotation.findUnique({ where: { id } });
+    const fresh = await prisma.privateQuotation.findUnique({ where: { id }, include: RECEIPT_INCLUDE });
     return NextResponse.json({ success: true, data: fresh ? toRecord(fresh) : null });
   } catch (error) {
     console.error("PATCH /api/manager/private-quotations failed:", (error as { code?: string })?.code, error);

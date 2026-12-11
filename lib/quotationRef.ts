@@ -11,3 +11,12 @@ export const formatQuotationRef = (year: number, no: number): string => `${year}
 
 // For checking a ref sent from the browser
 export const QUOTATION_REF_PATTERN = /^\d{4}\/NW\/WR\/\d{3,}$/;
+
+// Turns what a customer typed ("6", "006", "2026 / nw / wr / 6", "2026/NW/WR/006") into the full reference, or null.
+// A bare number means "this year's bill".
+export function normalizeQuotationRef(input: string): string | null {
+  const raw = input.replace(/\s+/g, "").toUpperCase();
+  if (/^\d{1,6}$/.test(raw)) return Number(raw) < 1 ? null : formatQuotationRef(colomboYear(), Number(raw));
+  const ref = raw.replace(/\/(\d{1,2})$/, (_, n: string) => `/${n.padStart(3, "0")}`);
+  return QUOTATION_REF_PATTERN.test(ref) ? ref : null;
+}
